@@ -12,17 +12,31 @@ pub struct Mark { pub from: u64, pub to: u64, pub kind: MarkKind }
 /// The marks of `src`, in order and not overlapping. Text after an error is marked as one.
 pub fn marks(src: [u8]) -> Vec<Mark> {
     let w = Walk {}
-    match try w.run(src) {
-        .Err(.Incomplete { at, .. }) => mark_word(src, at, src.len(), mut w.marks),
-        .Err(.Syntax { at, .. }) => w.marks.push(Mark { from: at, to: src.len(), kind: .Error }),
-        .Ok(_) => {}
-    }
+    w.mark_all(src)
     w.marks
+}
+
+/// Marks up to the end, also if there is an error on the way.
+fn Walk.mark_all(mut w: Walk, src: [u8]) {
+    let .Err(e) = try w.run(src) else { return }
+    // The lexer stopped in the middle of this token.
+    mark_word(src, w.at, src.len(), w.cur.depth, mut w.marks)
+    if e is .Syntax { at, .. } {
+        let kept: Vec<Mark> = []
+        for m in w.marks { if m.from < at { kept.push(Mark { from: m.from, to: std.num.min(m.to, at), kind: m.kind }) } }
+        kept.push(Mark { from: at, to: src.len(), kind: .Error })
+        w.marks = kept
+    }
 }
 
 /// Goes through source the way the parser does, but accepts anything that has tokens.
 struct Walk {
     cur: Cursor = Cursor {}
+    /// Where the token being read begins.
+    at: u64 = 0
+    /// Whether this is the inside of a `$(...)`, so that its `)` is the end.
+    inside: bool = false
+    closed: bool = false
     marks: Vec<Mark> = []
     /// The word that touches the end, once the end is reached.
     last: Option<LastWord> = .None
@@ -62,13 +76,14 @@ fn Walk.comment(mut w: Walk, src: [u8], from: u64, to: u64) -> bool {
 fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
     let before = w.cur.pos
     let at: u64 = 0
+    w.at = before
     let tok = next_code(src, mut w.cur, mut at)?
     let _ = w.comment(src, before, at)
     match tok {
         .End => return false,
         .Newline => if w.brackets == 0 { w.new_statement() },
         .Number { .. } | .Fraction { .. } => {}
-        .Text { .. } | .Output { .. } => mark_word(src, at, w.cur.pos, mut w.marks),
+        .Text { .. } | .Output { .. } => mark_word(src, at, w.cur.pos, w.cur.depth, mut w.marks),
         .Name { name } => {
             // After a dot any word is the name of a column.
             if at > 0 && src[at - 1] == '.' { w.mark(at, .Variable); return true }
@@ -77,6 +92,7 @@ fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
         }
         .Sign { sign } => match sign {
             '(' | '[' => w.brackets += 1,
+            ')' if w.inside && w.brackets == 0 => { w.closed = true; return false }
             ')' | ']' => {
                 if w.brackets > 0 { w.brackets -= 1 }
                 if w.brackets == 0 && w.call { w.code = false; w.call = false; w.command = false }
@@ -95,6 +111,7 @@ fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
 fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
     let before = w.cur.pos
     let at: u64 = 0
+    w.at = before
     let tok = next_token(src, mut w.cur, mut at)?
     let comment = w.comment(src, before, at)
     let names_command = w.command && !w.target
@@ -132,7 +149,7 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
                 w.new_statement()
                 // Such as in `alias big = where size > 1000`.
                 w.piped = true
-            } else if names_command && w.piped && is_table_word(plain_text(word)) && w.cur.pos < src.len() {
+            } else if names_command && w.cur.pos < src.len() && if w.piped { is_table_word(plain_text(word)) } else { reads_format(src, word, w.cur.pos) } {
                 w.mark(at, .Keyword)
                 w.code = plain_text(word) == "where"
                 w.command = false
@@ -145,7 +162,7 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
                     w.mark(at, .Command)
                     w.command = false
                 } else {
-                    mark_word(src, at, w.cur.pos, mut w.marks)
+                    mark_word(src, at, w.cur.pos, w.cur.depth, mut w.marks)
                 }
                 w.alias = 0
                 w.target = false
@@ -153,14 +170,26 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
             }
         }
         .Redirect { .. } => { w.mark(at, .Operator); w.target = true }
+        .Close if w.inside && w.brackets == 0 => { w.closed = true; return false }
         .Close if w.brackets > 0 => { w.brackets -= 1; w.code = true }
         _ => { w.mark(at, .Operator); w.command = true; w.target = false; w.alias = 0; w.piped = pipe }
     }
     true
 }
 
-/// Marks the quotes and variables of the word in `from..to`, which may be unfinished.
-fn mark_word(src: [u8], from: u64, to: u64, mut out: Vec<Mark>) {
+/// Whether `word`, which ends at `end`, is the `from` of `from json` or `from csv`. Any other is a program.
+fn reads_format(src: [u8], word: Word, end: u64) -> bool {
+    if plain_text(word) != "from" { return false }
+    let cur = Cursor { pos: end }
+    skip_blank(src, mut cur)
+    let to = name_end(src, cur.pos)
+    let format = name_text(src, cur.pos, to)
+    ends_word(src, to) && (format == "json" || format == "csv")
+}
+
+/// Marks the quotes, the variables and the commands in `$(...)` of the word in `from..to`, which may be unfinished.
+/// `depth` is how many `$(` it is in.
+fn mark_word(src: [u8], from: u64, to: u64, depth: u64, mut out: Vec<Mark>) {
     let i = from
     let start = from
     let quote: u8 = 0
@@ -170,6 +199,16 @@ fn mark_word(src: [u8], from: u64, to: u64, mut out: Vec<Mark>) {
             let end = name_end(src, i + 1)
             if end == i + 1 && peek(src, i + 1) == '?' { end = i + 2 }
             if peek(src, i + 1) == '{' { end = std.num.min(std.bytes.find_byte(src, i, to, '}') + 1, to) }
+            if peek(src, i + 1) == '(' && depth < MAX_DEPTH {
+                if quote != 0 && start < i { out.push(Mark { from: start, to: i, kind: .Quoted }) }
+                let w = Walk { cur: Cursor { pos: i + 2, depth: depth + 1 }, inside: true }
+                w.mark_all(src)
+                for m in w.marks { out.push(m) }
+                // After an error the rest has been marked too.
+                i = if w.closed { w.cur.pos } else { to }
+                start = i
+                continue
+            }
             if end > i + 1 {
                 if quote != 0 && start < i { out.push(Mark { from: start, to: i, kind: .Quoted }) }
                 out.push(Mark { from: i, to: end, kind: .Variable })

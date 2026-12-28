@@ -55,6 +55,7 @@ pre button.done { color: var(--fresh); }
 /* What is typed stands out from what the shell answers. */
 pre { color: var(--quiet); }
 pre b { color: var(--text); font-weight: 600; }
+.demo { display: block; width: 100%; height: auto; margin: 1rem 0; border: 1px solid #2c2d31; border-radius: 6px; }
 .logo {
   margin: 0 0 2rem;
   padding: 0;

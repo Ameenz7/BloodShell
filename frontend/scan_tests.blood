@@ -28,6 +28,15 @@ test "colour marks" {
         ("ls | where a > 1 | first 2 # x", "Command:ls Operator:| Keyword:where Variable:a Operator:| Keyword:first Comment:# x"),
         ("alias big = where a > 1 | ls # x", "Keyword:alias Operator:= Keyword:where Variable:a Operator:| Command:ls Comment:# x"),
         ("alias ll\nls = x; alias", "Keyword:alias Command:ls Operator:; Command:alias"),
+        // Inside `$(...)` it is as outside, also in quotes, in code and while it is being typed.
+        (r"echo $(ls | where a > 1) $X | wc", "Command:echo Command:ls Operator:| Keyword:where Variable:a Variable:$$X Operator:| Command:wc"),
+        (r"for f in $(ls | where (a or b)) { ls }", "Keyword:for Variable:f Keyword:in Command:ls Operator:| Keyword:where Variable:a Keyword:or Variable:b Command:ls Operator:}"),
+        (r#"echo "a $(ls "b") c""#, "Command:echo Quoted:\"a  Command:ls Quoted:\"b\" Quoted: c\""),
+        (r"let x = $(f(1) && echo $(ls $Y)) # c", "Keyword:let Variable:x Keyword:f Operator:&& Command:echo Command:ls Variable:$$Y Comment:# c"),
+        (r"for f in $(ls | wh", "Keyword:for Variable:f Keyword:in Command:ls Operator:| Command:wh"),
+        (r"echo $(ls 'a", "Command:echo Command:ls Quoted:'a"),
+        (r"echo $(ls `a`) b", "Command:echo Command:ls Error:`a`) b"),
+        ("from json < f; from me; from csvx", "Keyword:from Operator:< Operator:; Command:from Operator:; Command:from"),
         ("first | ls; where", "Command:first Operator:| Command:ls Operator:; Command:where"),
     ]
     for c in cases { std.test.assert_eq(c.0, shown(c.0), c.1) }
@@ -61,5 +70,26 @@ test "the word being typed" {
             .Some(w) => "word ${w.word.parts.len()}${if w.quote == 0 { "" } else { " quote ${w.quote}" }}${if w.command { " command" } else { "" }}",
         }
         std.test.assert_eq(c.0, got, c.1)
+    }
+}
+
+test "marks are in order while typing" {
+    let deep = ""
+    for _ in 0..70 { deep = "$deep echo $$(" }
+    let cases = [
+        r#"for f in $(ls "a $(echo 'x)' \) $Y)" | where (a > 1) or b) { rm $f; } # $(c)"#,
+        r#"let x = "a $(f([1, "$(g)"], (2)) && $(h)) b" + $(if a { ls } | wc); ls $((1)) $(`x`)"#,
+        deep,
+    ]
+    for c in cases {
+        let src = std.bytes.of_str(c)
+        for n in 0..=src.len() {
+            let end: u64 = 0
+            for m in marks(src[0..n]) {
+                assert m.from >= end && m.to >= m.from && m.to <= n
+                end = m.to
+            }
+        }
+        assert src.len() > 0
     }
 }

@@ -1,6 +1,6 @@
 Package {
     name: "bloodshell"
-    version: "0.0.1"
+    version: "0.0.2"
     entry: "bsh.main"
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [

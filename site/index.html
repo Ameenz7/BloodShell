@@ -40,6 +40,12 @@
 <pre>$ <b>curl -fsSL https://ameenz7.github.io/BloodShell/install.sh | sh</b></pre>
 <p class="quiet">For 64-bit Intel and AMD, with glibc 2.34 or newer: Debian 12, Ubuntu 22.04 and later.</p>
 
+<h2>Find what is wrong. Fix it.</h2>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="demo.png">
+  <img class="demo" src="demo.gif" width="932" height="655" alt="A session in bsh: a table shows which program uses the most CPU, a loop stops it, another table shows two failed services, and a loop restarts them.">
+</picture>
+
 <h2>What is using my memory?</h2>
 <pre>~ $ <b><span class="c">ps</span> <span class="o">|</span> <span class="k">sort-by</span> memory desc <span class="o">|</span> <span class="k">first</span> 3 <span class="o">|</span> <span class="k">select</span> name memory</b>
 name      memory
@@ -69,7 +75,7 @@ Bo    Lima</pre>
 <li><strong>0</strong> plugins needed</li>
 </ul>
 
-<p class="quiet">Version 0.0.1. It has its own
+<p class="quiet">Version 0.0.2. It has its own
 language, so Bash scripts still run with <code>bash</code>.</p>
 </main>
 <footer>

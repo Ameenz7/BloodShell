@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.2
+
+- Commands inside `$(...)` are coloured while you type, like those outside.
+- `from json` and `from csv` at the start of a line are coloured as the table commands they are.
+
 ## 0.0.1
 
 The first release.

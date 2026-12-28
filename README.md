@@ -5,6 +5,8 @@
 A new shell for Linux. It runs your programs like any other, and works with files, processes, JSON and CSV as tables.
 It is written from scratch in [Blood](https://blood-lang.org/).
 
+![A session in bsh: a table shows which program uses the most CPU, a loop stops it, another table shows two failed services, and a loop restarts them.](https://ameenz7.github.io/BloodShell/demo.gif)
+
 ## Install
 
 ```sh
