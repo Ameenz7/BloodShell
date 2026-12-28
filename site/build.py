@@ -80,7 +80,9 @@ def page(name):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{here} - BloodShell</title>
-<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../icon.png" type="image/png" sizes="192x192">
+<link rel="icon" href="../icon.svg" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="../icon.png">
 <link rel="stylesheet" href="../style.css">
 <script src="../copy.js" defer></script>
 </head>
