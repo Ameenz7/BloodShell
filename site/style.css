@@ -11,14 +11,12 @@
 body {
   margin: 0 auto;
   max-width: 46rem;
-  padding: 1.5rem 1.25rem 4rem;
+  padding: 3rem 1.25rem 2rem;
   background: var(--back);
   color: var(--text);
   font: 1.05rem/1.65 system-ui, sans-serif;
 }
-.top { display: flex; gap: 1.5rem; margin-bottom: 3rem; }
-.top a, .side a { text-decoration: none; }
-.top a[aria-current] { color: var(--text); border-bottom: 2px solid var(--blood); }
+.side a { text-decoration: none; }
 a { color: var(--quiet); }
 a:hover, a:focus-visible { color: var(--text); }
 h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 .5rem; }
@@ -34,7 +32,7 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: break-word;
   background: var(--panel);
-  border-left: 3px solid var(--blood);
+  border-radius: 6px;
   line-height: 1.5;
 }
 pre button {
@@ -92,7 +90,7 @@ li::marker { color: var(--blood); }
 /* The docs: a tab for each page, and below the open one its parts. */
 .docs { max-width: 64rem; }
 .columns { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 3.5rem; }
-.side { position: sticky; top: 1.5rem; align-self: start; max-height: calc(100vh - 3rem); overflow-y: auto; font-size: .97rem; }
+.side { position: sticky; top: 3rem; align-self: start; max-height: calc(100vh - 6rem); overflow-y: auto; font-size: .97rem; }
 .side ul { margin: 0; padding: 0; list-style: none; }
 .side li { margin: 0; }
 .side a { display: block; padding: .35rem .8rem; border-left: 3px solid #2c2d31; }
@@ -106,3 +104,8 @@ li::marker { color: var(--blood); }
   .side a { border-left: 0; border-bottom: 2px solid #2c2d31; }
   .side ul ul { display: none; }
 }
+
+footer { display: flex; align-items: center; gap: .5rem; margin-top: 4rem; padding-top: 1rem; border-top: 1px solid #2c2d31; }
+footer a { display: grid; place-items: center; min-width: 2.5rem; height: 2.5rem; color: var(--quiet); text-decoration: none; }
+footer a:last-child { margin-left: auto; }
+footer a:hover, footer a:focus-visible { color: var(--text); }
