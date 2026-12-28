@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build bsh and install it for this user, as ~/.local/bin/bsh or in the directory given.
+# Install bsh for this user, as ~/.local/bin/bsh or in the directory given. A download has it ready; from the source it is built.
 set -eu
 dir=${1:-$HOME/.local/bin}
 mkdir -p "$dir"
@@ -7,15 +7,21 @@ dir=$(cd "$dir" && pwd)
 cd "$(dirname "$0")"
 new="$dir/.bsh.$$"
 trap 'rm -f "$new"' EXIT
-echo 'Building bsh...'
-# The compiler's report matters only if something is wrong.
-if ! report=$(blood build bsh.main --release -o "$new" 2>&1); then
-    printf '%s\n' "$report" >&2
+failed() {
+    printf '%s\n' "$1" >&2
     echo 'bsh was not installed; the old version, if any, is unchanged' >&2
     exit 1
+}
+if [ -f bsh ]; then
+    cp bsh "$new"
+else
+    echo 'Building bsh...'
+    # The compiler's report matters only if something is wrong.
+    report=$(blood build bsh.main --release -o "$new" 2>&1) || failed "$report"
 fi
 # It must run before it replaces one that does.
-[ "$("$new" -c 'echo works')" = works ]
+report=$("$new" -c 'echo works' 2>&1) || failed "$report
+This system cannot run bsh. It needs Linux on 64-bit Intel or AMD, with glibc 2.34 or newer."
 # A shell that is running keeps the old file.
 mv -f "$new" "$dir/bsh"
 

@@ -72,7 +72,7 @@ pre b { color: var(--text); font-weight: 600; }
 }
 /* The colours of the prompt. */
 .c { color: #8fbf6b; }
-.k { color: #d08fc4; }
+.k { color: var(--blood); }
 .v { color: #6fb7c4; }
 .o { color: #fff; }
 .ghost { color: #77757a; }

@@ -95,11 +95,14 @@ bsh --parse SOURCE  show how SOURCE is parsed, without running it
 ## Install
 
 ```sh
-./install.sh
+curl -fsSL https://ameenz7.github.io/BloodShell/install.sh | sh
 ```
 
-This builds `bsh` and puts it in `~/.local/bin`, or in the directory you give. It ends with a page on how to begin. Run it again to update; shells that are open keep
-the old version until you start them again. To remove it, delete `~/.local/bin/bsh`.
+The download runs on 64-bit Intel and AMD with glibc 2.34 or newer. Its guides and examples go to `~/.local/share/bloodshell`. To build `bsh` yourself, run `./install.sh` in a copy of this repository;
+see below for what that needs.
+
+`install.sh` puts `bsh` in `~/.local/bin`, or in the directory you give. It ends with a page on how to begin. Run it again to update; shells that are open keep
+the old version until you start them again. To remove it, delete `~/.local/bin/bsh` and `~/.local/share/bloodshell`.
 
 ## Build and test
 

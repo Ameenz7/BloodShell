@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.0.1
+
+The first release.
 
 - `read("Name? ")` asks the user for a line.
 - **Changed:** `read` can no longer name a function in a script.

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BloodShell</title>
 <meta name="description" content="A new shell for Linux. It runs your programs like any other, and works with files, processes, JSON and CSV as tables.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <script src="copy.js" defer></script>
 </head>
@@ -25,9 +26,8 @@
 <h1>Ask your system. Get an answer.</h1>
 <p class="quiet">BloodShell is a new shell for Linux. It runs your programs like any other, and works with files, processes, JSON and CSV as tables.</p>
 
-<pre><b>git clone https://github.com/Ameenz7/BloodShell
-cd BloodShell &amp;&amp; ./install.sh</b></pre>
-<p class="quiet">Needs Blood 0.0.25 and Clang 16 or newer.</p>
+<pre>$ <b>curl -fsSL https://ameenz7.github.io/BloodShell/install.sh | sh</b></pre>
+<p class="quiet">For 64-bit Intel and AMD, with glibc 2.34 or newer: Debian 12, Ubuntu 22.04 and later.</p>
 
 <h2>What is using my memory?</h2>
 <pre>~ $ <b><span class="c">ps</span> <span class="o">|</span> <span class="k">sort-by</span> memory desc <span class="o">|</span> <span class="k">first</span> 3 <span class="o">|</span> <span class="k">select</span> name memory</b>
