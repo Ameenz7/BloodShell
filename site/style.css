@@ -16,9 +16,9 @@ body {
   color: var(--text);
   font: 1.05rem/1.65 system-ui, sans-serif;
 }
-nav { display: flex; gap: 1.5rem; margin-bottom: 3rem; }
-nav a { text-decoration: none; }
-nav a[aria-current] { color: var(--text); border-bottom: 2px solid var(--blood); }
+.top { display: flex; gap: 1.5rem; margin-bottom: 3rem; }
+.top a, .side a { text-decoration: none; }
+.top a[aria-current] { color: var(--text); border-bottom: 2px solid var(--blood); }
 a { color: var(--quiet); }
 a:hover, a:focus-visible { color: var(--text); }
 h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 .5rem; }
@@ -81,3 +81,28 @@ pre b { color: var(--text); font-weight: 600; }
 .ghost::before { content: ""; border-left: 2px solid var(--text); margin-right: 1px; }
 .facts { display: flex; flex-wrap: wrap; gap: 1rem 3rem; margin: 3rem 0 2rem; padding: 0; list-style: none; color: var(--quiet); }
 .facts strong { display: block; font-size: 1.6rem; line-height: 1.2; color: var(--text); }
+table { width: 100%; border-collapse: collapse; margin: 1rem 0 1.5rem; }
+th, td { padding: .5rem 1rem .5rem 0; border-bottom: 1px solid #2c2d31; text-align: left; vertical-align: top; }
+th { color: var(--quiet); font-weight: 600; }
+.docs pre b { font-weight: 400; }
+ul:not(.facts) { padding-left: 1.2rem; }
+li { margin: .5rem 0; }
+li::marker { color: var(--blood); }
+
+/* The docs: a tab for each page, and below the open one its parts. */
+.docs { max-width: 64rem; }
+.columns { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 3.5rem; }
+.side { position: sticky; top: 1.5rem; align-self: start; max-height: calc(100vh - 3rem); overflow-y: auto; font-size: .97rem; }
+.side ul { margin: 0; padding: 0; list-style: none; }
+.side li { margin: 0; }
+.side a { display: block; padding: .35rem .8rem; border-left: 3px solid #2c2d31; }
+.side a[aria-current] { color: var(--text); font-weight: 600; background: var(--panel); border-color: var(--blood); }
+.side ul ul { margin-bottom: .5rem; }
+.side ul ul a { padding: .15rem .8rem .15rem 1.6rem; font-size: .9rem; }
+@media (max-width: 50rem) {
+  .columns { display: block; }
+  .side { position: static; max-height: none; margin-bottom: 2rem; }
+  .side > ul { display: flex; flex-wrap: wrap; gap: .4rem; }
+  .side a { border-left: 0; border-bottom: 2px solid #2c2d31; }
+  .side ul ul { display: none; }
+}
