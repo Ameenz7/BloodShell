@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Suggestions from the history while typing, as in fish and zsh-autosuggestions: → takes one.
-- `install.sh` installs `bsh` for the current user.
+- `install.sh` installs `bsh` for the current user, and shows a welcome page.
 - `source FILE` loads functions and variables from another file.
 - Sizes in code: `where size > 1mb`, also `kb gb tb`, and `kib mib gib tib` for steps of 1024.
 - `x == ""` and `x != ""` also work if `x` is a number or true or false.

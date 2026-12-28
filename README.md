@@ -170,7 +170,7 @@ bsh --parse SOURCE  show how SOURCE is parsed, without running it
 ./install.sh
 ```
 
-This builds `bsh` and puts it in `~/.local/bin`, or in the directory you give. Run it again to update; shells that are open keep
+This builds `bsh` and puts it in `~/.local/bin`, or in the directory you give. It ends with a page on how to begin. Run it again to update; shells that are open keep
 the old version until you start them again. To remove it, delete `~/.local/bin/bsh`.
 
 ## Build and test
