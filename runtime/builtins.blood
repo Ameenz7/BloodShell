@@ -8,6 +8,14 @@ pub enum Flow {
     Exit
     /// Ctrl-C: drop the rest of the script.
     Abandon
+    /// A command failed and nothing handled it: end the script, up to a `try` or `||`.
+    Stop
+    /// A mistake in code, already reported: end the script.
+    Broken
+    /// Leave the loop, go on with its next turn, or leave the function.
+    Break
+    Next
+    Return
 }
 
 /// What a built-in writes. The caller sends it wherever the command's redirects say.
@@ -121,10 +129,19 @@ fn export(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 {
             io.complain("export: `$name` is not a valid name")
             status = 2
         } else if eq == text.len() {
-            if sh.env.get_bytes(name) is .None { io.complain("export: write $name=value"); status = 2 }
+            // Gives a variable of the script to programs too.
+            let value: Option<std.bytes.Bytes> = match sh.value(name) { .Some(v) => v.to_bytes(), .None => .None }
+            match value {
+                .None => { io.complain("export: `$name` is not a variable with one value"); status = 2 }
+                .Some(v) => if !sh.set(name, v.view_of()) { io.complain("export: $name cannot hold that value"); status = 2 },
+            }
         } else if !sh.set(name, text[eq + 1..text.len()]) {
             io.complain("export: $name cannot hold that value")
             status = 2
+        } else {
+            let value = std.bytes.Bytes.new()
+            value.push_bytes(text[eq + 1..text.len()])
+            let _ = sh.assign(name, .Text { bytes: value })
         }
     }
     status
@@ -134,6 +151,7 @@ fn unset(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 {
     let status: u8 = 0
     for i in 1..args.len() {
         if frontend.valid_name(args[i].view_of()) {
+            sh.forget(shown(args[i]))
             sh.env = sh.env.clone().unset(shown(args[i]))
         } else {
             io.complain("unset: `${shown(args[i])}` is not a valid name")

@@ -19,6 +19,11 @@ test "colour marks" {
         (r"echo `x`", "Command:echo Error:`x`"),
         ("a\n# c\nb && c; d", "Command:a Comment:# c Command:b Operator:&& Command:c Operator:; Command:d"),
         ("", ""),
+        ("let n = f(a) > 1 # x", "Keyword:let Variable:n Keyword:f Variable:a Comment:# x"),
+        ("if try ls > f { cat }", "Keyword:if Keyword:try Command:ls Operator:> Operator:{ Command:cat Operator:}"),
+        ("if (try ls) and b {\nls }", "Keyword:if Keyword:try Command:ls Keyword:and Variable:b Command:ls Operator:}"),
+        ("f('x') || ls", "Keyword:f Quoted:'x' Operator:|| Command:ls"),
+        ("echo { }", "Command:echo"),
     ]
     for c in cases { std.test.assert_eq(c.0, shown(c.0), c.1) }
 }
@@ -39,6 +44,11 @@ test "the word being typed" {
         ("echo # not", "none"),
         ("echo a\\", "none"),
         ("echo `a", "none"),
+        ("let x = a", "none"),
+        ("if try l", "word 1 command"),
+        ("if try ls f", "word 1"),
+        ("if a { l", "word 1 command"),
+        ("if a { b } ", "word 0 command"),
     ]
     for c in cases {
         let got = match last_word(std.bytes.of_str(c.0)) {

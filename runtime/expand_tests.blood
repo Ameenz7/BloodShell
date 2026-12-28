@@ -5,41 +5,45 @@ priv fn shell() -> Shell fails { std.Malformed } {
 }
 
 /// The arguments `src` gives, each in brackets, or the error.
-priv fn args(src: str) -> str needs { std.sys.Fs } {
+priv fn args(src: str) -> str needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     try {
-        let c = frontend.parse(src)?.statements[0].first.commands[0]
+        let c = match frontend.parse(src)?.statements[0] {
+            .Chain { first: .Pipeline { pipeline }, .. } => pipeline.commands[0].clone(),
+            _ => { return "not a command" }
+        }
+        let sh = shell()?
         let out: Vec<std.bytes.Bytes> = []
-        for w in c.words { expand(shell()?, w, shown(out.get_cloned(0) ?? std.bytes.Bytes.new()) == "export", mut out)? }
+        for w in c.words { expand(mut sh, w, shown(out.get_cloned(0) ?? std.bytes.Bytes.new()) == "export", mut out)? }
         let text = ""
         for a in out { text.push("[${shown(a)}]") }
         text
     } catch {
-        ExpandError { message } => message,
+        Cut { flow } => if flow == .Broken { "a mistake" } else { "cut" },
         frontend.ParseError.Incomplete { .. } | frontend.ParseError.Syntax { .. } => "parse error",
         std.Malformed { .. } => "malformed",
     }
 }
 
-priv fn expect(src: str, want: str) needs { std.sys.Fs, std.test.Asserts } { std.test.assert_eq(src, args(src), want) }
+priv fn expect(src: str, want: str) needs { std.sys.Fs, platform.Unix, std.sys.Stdio, std.test.Asserts } { std.test.assert_eq(src, args(src), want) }
 
 test "variables are one argument each and are not expanded again" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, platform.Unix, std.sys.Stdio.Capture } {
         std.sys.Fs.write("file", b"")?
         expect(r"a $two x$two$? '$two'", r"[a][a  b][xa  b7][$two]")
         expect(r#"a "$two" $star "" "#, "[a][a  b][*][]")
-        expect(r"a $none", r"`$none` is not set")
+        expect(r"a $none", "a mistake")
     }
 }
 
 test "tilde" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, platform.Unix, std.sys.Stdio.Capture } {
         expect("a ~ ~/x '~' \\~ x~ ~u a=~/x", "[a][/home/u][/home/u/x][~][~][x~][~u][a=~/x]")
         expect("export P=~/bin Q=~", "[export][P=/home/u/bin][Q=/home/u]")
     }
 }
 
 test "wildcards list matching files in order" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, platform.Unix, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("/d/sub")?
         std.sys.Fs.make_dir_all("/d/tub")?
         for f in ["/d/b.o", "/d/a.o", "/d/a b.c", "/d/.hidden", "/d/é.x", "/d/sub/1.o", "/d/tub/2.o"] { std.sys.Fs.write(f, b"")? }

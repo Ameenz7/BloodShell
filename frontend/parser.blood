@@ -1,12 +1,24 @@
 /// Builds the syntax tree. The grammar is docs/GRAMMAR.md.
 namespace frontend
 
-/// The token being looked at, and where the lexer goes on from.
-struct Parser { cur: Cursor, tok: Token, at: u64 }
+/// The token being looked at, and where the lexer goes on from. `tok` is current while reading
+/// commands and `code` while reading code; `at` is where that token starts.
+struct Parser {
+    cur: Cursor
+    tok: Token = .End
+    code: CodeToken = .End
+    at: u64 = 0
+    /// How many blocks are open. In one, a lone `}` ends it.
+    blocks: u64 = 0
+    /// Whether a block follows, so that a lone `{` begins it.
+    before_block: bool = false
+    in_loop: bool = false
+    in_function: bool = false
+}
 
 /// Parses a whole script.
 pub fn parse(src: [u8]) -> Script fails { ParseError } {
-    let p = Parser { cur: Cursor {}, tok: .End, at: 0 }
+    let p = Parser { cur: Cursor {} }
     p.advance(src)?
     let script = p.script(src)?
     if p.tok is .Close { fail .Syntax { at: p.at, message: "unexpected `)`" } }
@@ -16,7 +28,7 @@ pub fn parse(src: [u8]) -> Script fails { ParseError } {
 /// Parses the inside of `$(...)`; `open` is the offset of its `$`. Leaves `cur` after the `)`.
 fn parse_output(src: [u8], mut cur: Cursor, open: u64) -> Script fails { ParseError } {
     if cur.depth >= MAX_DEPTH { fail .Syntax { at: open, message: "commands are nested too deeply" } }
-    let p = Parser { cur: Cursor { pos: cur.pos, depth: cur.depth + 1 }, tok: .End, at: open }
+    let p = Parser { cur: Cursor { pos: cur.pos, depth: cur.depth + 1 }, at: open }
     p.advance(src)?
     let script = p.script(src)?
     if !(p.tok is .Close) { fail .Incomplete { at: open, wanted: "a closing `)`" } }
@@ -32,38 +44,52 @@ fn Parser.skip_newlines(mut p: Parser, src: [u8]) fails { ParseError } {
     while p.tok is .Newline { p.advance(src)? }
 }
 
-/// Statements up to the end of the source or a `)`.
+/// Statements up to the end of the source, a `)`, or the `}` of the block they are in.
 fn Parser.script(mut p: Parser, src: [u8]) -> Script fails { ParseError } {
     let statements: Vec<Statement> = []
     loop {
         p.skip_newlines(src)?
-        if p.tok is .End | .Close { break }
+        if p.tok is .End | .Close || p.ends_block() { break }
         statements.push(p.statement(src)?)
         match p.tok {
             .Semicolon => p.advance(src)?,
             .Newline | .End | .Close => {}
-            // After `&` the next statement may follow directly.
-            _ => if !statements[statements.len() - 1].background { p.unexpected()? },
+            .Ampersand => fail .Syntax { at: p.at, message: "running in the background with `&` is not supported yet" },
+            _ => if !p.ends_block() { p.unexpected()? },
         }
     }
     Script { statements }
 }
 
 fn Parser.statement(mut p: Parser, src: [u8]) -> Statement fails { ParseError } {
-    let first = p.pipeline(src)?
+    let word = keyword(p.tok)
+    if !word.is_empty() { return p.code_statement(src, word)? }
+    let at = p.at
+    let first = p.step(src)?
     let rest: Vec<Chained> = []
     while p.tok is .And | .Or {
         let joiner: Joiner = if p.tok is .And { .And } else { .Or }
         p.advance(src)?
         p.skip_newlines(src)?
-        rest.push(Chained { joiner, pipeline: p.pipeline(src)? })
+        rest.push(Chained { joiner, step: p.step(src)? })
     }
-    let background = p.tok is .Ampersand
-    if background {
-        p.advance(src)?
-        if p.tok is .Semicolon { p.unexpected()? }
+    .Chain { first, rest, at }
+}
+
+fn Parser.ends_block(p: Parser) -> bool { p.blocks > 0 && keyword(p.tok) == "}" }
+
+/// Reads a pipeline, or a call: a name directly followed by `(`.
+fn Parser.step(mut p: Parser, src: [u8]) -> Step fails { ParseError } {
+    let name = match p.tok { .Word { word } => if is_name(word) { std.text.from_utf8_lossy(plain(word) ?? []) } else { "" }, _ => "" }
+    if name.is_empty() || is_reserved(name) || peek(src, p.cur.pos) != '(' {
+        return .Pipeline { pipeline: p.pipeline(src)? }
     }
-    Statement { first, rest, background }
+    let call = p.call(src, name, p.at)?
+    p.advance(src)?
+    if p.tok is .Pipe | .Redirect { .. } {
+        fail .Syntax { at: p.at, message: "the output of a function cannot be piped or redirected directly; use `$$($name(...))`" }
+    }
+    .Call { call }
 }
 
 fn Parser.pipeline(mut p: Parser, src: [u8]) -> Pipeline fails { ParseError } {
@@ -88,6 +114,11 @@ fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { Pars
         let tok = std.mem.replace(mut p.tok, .End)
         match move tok {
             .Word { word } => {
+                let text = plain(word) ?? []
+                if text.len() == 1 && ((text[0] == '}' && p.blocks > 0) || (text[0] == '{' && p.before_block)) {
+                    p.tok = .Word { word }
+                    break
+                }
                 if words.len() == 0 {
                     if assignment(word) is .Some(set) {
                         env.push(set)
@@ -101,7 +132,7 @@ fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { Pars
                 words.push(word)
                 p.advance(src)?
                 if may_call && (p.tok is .Open) && p.at == end {
-                    fail .Syntax { at, message: "function calls are not supported yet" }
+                    fail .Syntax { at, message: "a function cannot be part of a pipeline; use `$$(...)`" }
                 }
             }
             .Redirect { fd, op } => redirects.push(p.redirect(src, fd, op)?),
@@ -155,7 +186,8 @@ fn Parser.unexpected(p: Parser) fails { ParseError } {
     let what = match p.tok {
         .Pipe => "`|`", .And => "`&&`", .Or => "`||`", .Semicolon => "`;`", .Ampersand => "`&`",
         .Open => "`(`", .Close => "`)`", .Newline => "end of line", .End => "end of input",
-        .Redirect { .. } => "redirect", .Word { .. } => "word",
+        .Redirect { .. } => "redirect",
+        .Word { word } => if plain(word) is .Some(text) { "`${std.text.from_utf8_lossy(text)}`" } else { "word" },
     }
     fail .Syntax { at: p.at, message: "unexpected $what" }
 }
@@ -192,15 +224,12 @@ fn assignment(w: Word) -> Option<EnvSet> {
     }
 }
 
-/// Refuses first words that the grammar reserves for code, instead of running them as programs.
+/// Refuses first words that belong to code, where only a command can stand.
 fn refuse_code(w: Word, piped: bool) fails { ParseError } {
     let .Some(bytes) = plain(w) else { return }
     let text = std.text.from_utf8_lossy(bytes)
-    let reserved = match text {
-        "let" => true, "fn" => true, "if" => true, "for" => true, "while" => true, "return" => true,
-        "where" => piped,
-        _ => false,
-    }
-    if reserved { fail .Syntax { at: w.at, message: "`$text` is not supported yet" } }
+    if piped && text == "where" { fail .Syntax { at: w.at, message: "`where` is not supported yet" } }
+    if text == "try" { fail .Syntax { at: w.at, message: "`try` belongs in code, as in `if try COMMAND {`" } }
+    if keyword(.Word { word: w.clone() }) != "" { fail .Syntax { at: w.at, message: "`$text` cannot be used here" } }
     if text == "!" { fail .Syntax { at: w.at, message: "`!` before a command is not supported" } }
 }

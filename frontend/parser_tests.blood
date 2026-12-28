@@ -11,6 +11,13 @@ priv fn tree(src: str) -> str {
 
 priv fn expect(src: str, want: str) needs { std.test.Asserts } { std.test.assert_eq(src, tree(src), want) }
 
+priv fn commands(s: Script) -> Vec<Command> {
+    match s.statements[0] {
+        .Chain { first: .Pipeline { pipeline }, .. } => pipeline.commands.clone(),
+        _ => [],
+    }
+}
+
 test "existing commands" {
     expect("git status", "[git][status]")
     expect("nmap -sV localhost", "[nmap][-sV][localhost]")
@@ -30,7 +37,7 @@ test "quoting and escaping" {
     expect(r#"echo "\$x \"q\" \\ \n""#, r#"[echo]["$x "q" \ \n"]"#)
     expect("echo a\\\nb \\\n c", "[echo][ab][c]")
     expect("echo 'a\nb'", "[echo][\"a\nb\"]")
-    expect("echo a|cat;echo b&", "[echo][a] | [cat]; [echo][b] &")
+    expect("echo a|cat;echo b", "[echo][a] | [cat]; [echo][b]")
 }
 
 test "variables and command output" {
@@ -51,7 +58,8 @@ test "redirects" {
 }
 
 test "statements, environment and comments" {
-    expect("a && b || c; d & e", "[a] && [b] || [c]; [d] &; [e]")
+    expect("a && b || c; d", "[a] && [b] || [c]; [d]")
+    expect("a; d & e", "error 5: running in the background with `&` is not supported yet")
     expect("A=1 B='x y' C= run A=2", "A=[1] B=[\"x y\"] C=[] [run][A=2]")
     expect("# note\n\na # b\n\r\nc#d\r\n", "[a]; [c#d]")
     expect("a |\n b &&\n\n c", "[a] | [b] && [c]")
@@ -81,18 +89,86 @@ test "mistakes and unsupported syntax are errors" {
     }
 }
 
-test "code is refused, not run as a program" {
-    expect("deploy(app)", "error 0: function calls are not supported yet")
-    expect("let x = 1", "error 0: `let` is not supported yet")
-    expect("a; if b", "error 3: `if` is not supported yet")
-    expect("ps | where cpu > 5", "error 5: `where` is not supported yet")
+test "code statements" {
+    expect("let x = 1; set x = x + 1", "let x = 1; set x = (x + 1)")
+    expect("let x = $$(ls -l)\nls", "let x = [\"$$([ls][-l])\"]; [ls]")
+    expect("if a == 1 { b c } else if d { e } else { f }", "if (a == 1) { [b][c] } else if d { [e] } else { [f] }")
+    expect("if a {\n  b\n\n  c; d\n}\ne", "if a { [b]; [c]; [d] }; [e]")
+    expect("for f in files('*.md') { cat $$f }", "for f in files([\"*.md\"]) { [cat][$${f}] }")
+    expect("while true { break; continue }", "while true { break; continue }")
+    expect("fn f(a, b) { return a }\nf(1, 'x') || g()", "fn f(a, b) { return a }; f(1, [\"x\"]) || g()")
+    expect("fn f() { return }", "fn f() { return }")
+    expect("let x = [1,\n 2,\n]", "let x = [1, 2]")
+    expect("let x =\n 1 +\n 2 # note", "let x = (1 + 2)")
+    expect("if a { }", "if a {  }")
+}
+
+test "commands and code do not mix" {
+    // `>` compares in code and redirects in a command, also after `try`.
+    expect("let x = a > b", "let x = (a > b)")
+    expect("let x = try a > b", "let x = (try [a] 1>[b])")
+    expect("if try grep -q x f { a }", "if (try [grep][-q][x][f]) { [a] }")
+    expect("while not try a | b { c }", "while (not (try [a] | [b])) { [c] }")
+    expect("if (try a) and (try f(1)) { b }", "if ((try [a]) and (try f(1))) { [b] }")
+    expect("let x = try a {", "let x = (try [a][{])")
+    // Braces are ordinary, except alone where a block can begin or end.
+    expect("if a { find . -exec rm {} + }", "if a { [find][.][-exec][rm][{}][+] }")
+    expect("echo { } a}", "[echo][{][}][a}]")
+    expect("if a { echo '}' }", "if a { [echo][\"}\"] }")
+    // The words of code are ordinary as arguments, or in quotes.
+    expect("echo let set if try", "[echo][let][set][if][try]")
+    expect("'if' x", "[\"if\"][x]")
     expect("where git", "[where][git]")
-    expect(r#""if" x"#, r#"["if"][x]"#)
+    expect("let x = $$y", "error 8: in code a variable is written without `$$`")
+    expect("let x = a && b", "error 10: in code, write `and` instead of `&&`")
+    expect("let x = ./a", "error 8: this has no meaning in code; put text in quotes")
+    expect("ps | where cpu > 5", "error 5: `where` is not supported yet")
+}
+
+test "what binds to what" {
+    expect("let x = 1 + 2 * 3 - 4", "let x = ((1 + (2 * 3)) - 4)")
+    expect("let x = a or b and not c == d", "let x = (a or (b and (not (c == d))))")
+    expect("let x = (a or b) and c", "let x = ((a or b) and c)")
+    expect("let x = -a[0] % 2 <= f(b)[1]", "let x = (((-a[0]) % 2) <= f(b)[1])")
+    expect("let x = 1 < 2 < 3", "error 14: join comparisons with `and`")
+}
+
+test "mistakes in code" {
+    let cases = [
+        ("let = 1", "error 4: expected a variable's name"),
+        ("let if = 1", "error 4: `if` is a word of the language and cannot be a name"),
+        ("let x", "incomplete 5: expected `=`"),
+        ("let x = ", "incomplete 8: expected a value"),
+        ("let x = 1 2", "error 10: unexpected `2`"),
+        ("let x = 1.5", "error 8: only whole numbers are supported"),
+        ("let x = 99999999999999999999", "error 8: this number is too large"),
+        ("if a = 1 { b }", "error 5: use `==` to compare"),
+        ("if a", "incomplete 4: expected `{`"),
+        ("if a {", "incomplete 5: expected a closing `}`"),
+        ("if a { b", "incomplete 5: expected a closing `}`"),
+        ("if a { b )", "error 9: unexpected `)`"),
+        ("if a { b } c", "error 11: unexpected `c`"),
+        ("if a { b }\nelse { c }", "error 11: `else` must follow the `}` of an `if`, on the same line"),
+        ("}", "error 0: unexpected `}`; quote it to use it as a command"),
+        ("break", "error 0: `break` belongs in a loop"),
+        ("while a { b $$(break) }", "error 14: `break` belongs in a loop"),
+        ("return 1", "error 0: `return` belongs in a function; use `exit` to leave a script"),
+        ("fn len(x) { }", "error 3: `len` is a function of the language"),
+        ("fn f(a, a) { }", "error 8: there is already a parameter `a`"),
+        ("if a { fn f() { } }", "error 7: a function cannot be made inside a block"),
+        ("f(1) | wc", "error 5: the output of a function cannot be piped or redirected directly; use `$$(f(...))`"),
+        ("ls | f(1)", "error 5: a function cannot be part of a pipeline; use `$$(...)`"),
+        ("try ls", "error 0: `try` belongs in code, as in `if try COMMAND {`"),
+        ("ls && let x = 1", "error 6: `let` cannot be used here"),
+        ("let x = try a && b", "error 14: `try` takes one command; join two with `(try a) and (try b)`"),
+        ("a (b)", "error 2: unexpected `(`; quote it to use it in an argument"),
+    ]
+    for c in cases { expect(c.0, c.1) }
 }
 
 test "words keep bytes that are not UTF-8" {
     let s = parse([101, 32, 255, 254])?
-    match s.statements[0].first.commands[0].words[1].parts[0] {
+    match commands(s)[0].words[1].parts[0] {
         .Text { bytes, .. } => { assert bytes.len() == 2; assert bytes[0] == 255 }
         _ => assert false,
     }
@@ -102,6 +178,14 @@ test "deep nesting is refused" {
     let src = ""
     for _ in 0..10000 { src.push("$$(") }
     assert tree(src).contains("nested too deeply")
+    for piece in ["(", "[", "-", "not ", "f(", "x[0]", "1+"] {
+        let code = "let x = "
+        for _ in 0..10000 { code.push(piece) }
+        assert tree(code).starts_with("error")
+    }
+    let blocks = ""
+    for _ in 0..10000 { blocks.push("if a { ") }
+    assert tree(blocks).contains("nested too deeply")
 }
 
 /// Any input must give a tree or an error inside the source, never a trap.
@@ -123,4 +207,30 @@ test "random input never traps" (seed: u64) {
     }
     assert trees > 0
     assert errors > 0
+}
+
+/// The same with pieces of code. The colours are worked out too, from the same tokens.
+test "random code never traps" (seed: u64) {
+    let pieces = ["let ", "set ", "x", " = ", "if ", "else ", "for ", "in ", "while ", "fn ", "f(", ")", "{ ", " }", "[", "]",
+        "try ", "not ", "and ", "1", "+", "-", ">", "==", "'a'", "\"$$x", "\"", "$$(", ",", ";", "\n", " | ", "||", "return ", "break", "#"]
+    let x = seed * 7919 + 1
+    let trees: u64 = 0
+    for _ in 0..5000 {
+        let src = ""
+        for _ in 0..14 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            src.push(pieces[(x >> 8) % pieces.len()])
+        }
+        match try parse(std.bytes.of_str(src)) {
+            .Ok(s) => { let _ = show(s); trees += 1 }
+            .Err(e) => assert e.at() <= src.len(),
+        }
+        let end: u64 = 0
+        for m in marks(std.bytes.of_str(src)) {
+            assert m.from >= end && m.from <= m.to && m.to <= src.len()
+            end = m.to
+        }
+        let _ = last_word(std.bytes.of_str(src))
+    }
+    assert trees > 0
 }

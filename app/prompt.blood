@@ -70,12 +70,13 @@ fn colours(sh: runtime.Shell, text: str) -> Vec<editor.Colour> needs { platform.
     for m in frontend.marks(src) {
         let sgr = match m.kind {
             .Command => {
-                let known = match frontend.last_word(src[0..m.to]) {
+                let known = match frontend.last_word(src[m.from..m.to]) {
                     .Some(w) => runtime.is_command(sh, w.word),
                     .None => false,
                 }
                 if known { "32" } else { "31" }
             }
+            .Keyword => "35",
             .Quoted => "33",
             .Variable => "36",
             .Operator => "1",

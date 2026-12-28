@@ -3,17 +3,55 @@ namespace frontend
 
 pub struct Script { pub statements: Vec<Statement> }
 
-/// Pipelines joined by `&&` and `||`, grouped left to right.
-pub struct Statement {
-    pub first: Pipeline
-    pub rest: Vec<Chained>
-    pub background: bool
+pub enum Statement {
+    /// Commands joined by `&&` and `||`, grouped left to right.
+    Chain { first: Step, rest: Vec<Chained>, at: u64 }
+    Let { name: str, value: Expr, at: u64 }
+    Set { name: str, value: Expr, at: u64 }
+    Function { name: str, params: Vec<str>, body: Vec<Statement> }
+    /// `if` and each `else if`; `otherwise` is empty without an `else`.
+    If { branches: Vec<Branch>, otherwise: Vec<Statement> }
+    For { name: str, items: Expr, body: Vec<Statement>, at: u64 }
+    While { condition: Expr, at: u64, body: Vec<Statement> }
+    Return { value: Option<Expr> }
+    Break
+    Continue
+}
+
+pub struct Branch { pub condition: Expr, pub at: u64, pub body: Vec<Statement> }
+
+/// What succeeds or fails as one.
+pub enum Step { Pipeline { pipeline: Pipeline }, Call { call: Call } }
+
+pub struct Call { pub name: str, pub args: Vec<Expr>, pub at: u64 }
+
+@derive(Copy, Eq, std.Show)
+pub enum Operator { Or, And, Equal, NotEqual, Less, LessEqual, More, MoreEqual, Add, Subtract, Multiply, Divide, Remainder }
+
+/// Code. Operands are in lists because a type cannot directly contain itself.
+pub enum Expr {
+    Number { value: i64 }
+    Bool { value: bool }
+    /// Quoted text, which may contain `$name` and `$(...)`.
+    Text { word: Word }
+    Name { name: str, at: u64 }
+    List { items: Vec<Expr> }
+    /// `$(...)`, as a word of that one part.
+    Output { word: Word }
+    Call { call: Call }
+    /// `sides` is the list and the position.
+    Index { sides: Vec<Expr>, at: u64 }
+    Not { of: Vec<Expr>, at: u64 }
+    Negative { of: Vec<Expr>, at: u64 }
+    Binary { op: Operator, sides: Vec<Expr>, at: u64 }
+    /// Whether a command or function succeeds.
+    Try { steps: Vec<Step> }
 }
 
 @derive(Copy, Eq)
 pub enum Joiner { And, Or }
 
-pub struct Chained { pub joiner: Joiner, pub pipeline: Pipeline }
+pub struct Chained { pub joiner: Joiner, pub step: Step }
 
 pub struct Pipeline { pub commands: Vec<Command> }
 

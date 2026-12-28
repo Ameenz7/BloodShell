@@ -1,0 +1,306 @@
+/// Evaluates code.
+namespace runtime
+
+/// Evaluation could not finish. Whatever went wrong has been reported and `$?` is set.
+@derive(Copy)
+pub struct Halt { flow: Flow }
+
+/// How deep `Shell.depth` may be when a function is called, so that endless recursion cannot exhaust
+/// the stack. The parser limits how much one function adds.
+const MAX_CALL_DEPTH: u64 = 1500
+
+/// Reports a mistake in code. Unlike a failed command it cannot be caught.
+fn Shell.mistake(mut sh: Shell, at: u64, message: str) -> Halt needs { std.sys.Stdio } {
+    complain("${sh.place(at)}: $message")
+    sh.status = 2
+    Halt { flow: .Broken }
+}
+
+/// What a failed command in code leads to; `sh.status` is set.
+fn Shell.failed(mut sh: Shell, at: u64) -> Flow {
+    if sh.stopped is .None { sh.stopped = .Some(sh.place(at)) }
+    .Stop
+}
+
+fn eval(mut sh: Shell, e: frontend.Expr) -> Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    sh.depth += 1
+    let out = try evaluate(mut sh, e)
+    sh.depth -= 1
+    out?
+}
+
+fn evaluate(mut sh: Shell, e: frontend.Expr) -> Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    match e {
+        .Number { value } => .Number { value },
+        .Bool { value } => .Bool { value },
+        .Text { word } | .Output { word } => {
+            let outputs = capture_all(mut sh, word) catch { Cut { flow } => fail Halt { flow: if flow == .Stop { sh.failed(word.at) } else { flow } } }
+            match try build(sh, word, false, outputs) {
+                .Ok(p) => .Text { bytes: p.text },
+                .Err(why) => fail sh.mistake(word.at, why.message),
+            }
+        }
+        .Name { name, at } => match sh.value(name) {
+            .Some(v) => v,
+            .None => fail sh.mistake(at, "`$name` is not defined; text needs quotes"),
+        },
+        .List { items } => {
+            let out: Vec<Value> = []
+            for i in items { out.push(eval(mut sh, i)?) }
+            .List { items: out }
+        }
+        .Call { call } => {
+            let result = run_call(mut sh, call)?
+            match result {
+                .Some(v) => v,
+                .None => fail sh.mistake(call.at, "`${call.name}` returned nothing"),
+            }
+        }
+        .Index { sides, at } => {
+            if item(mut sh, sides)? is .Some(v) { return v }
+            let list = eval(mut sh, sides[0])?
+            let index = eval(mut sh, sides[1])?
+            match (list, index) {
+                (.List { items }, .Number { value }) => {
+                    if value < 0 || value.to_u64() >= items.len() {
+                        fail sh.mistake(at, "there is no item $value; the list has ${items.len()}, counted from 0")
+                    }
+                    items[value.to_u64()].clone()
+                }
+                (.List { .. }, i) => fail sh.mistake(at, "a position must be a number, not ${i.kind()}"),
+                (v, _) => fail sh.mistake(at, "only a list has items, and this is ${v.kind()}"),
+            }
+        }
+        .Not { of, at } => .Bool { value: !truth(mut sh, of[0], at, "`not`")? },
+        .Negative { of, at } => {
+            let v = eval(mut sh, of[0])?
+            match try apply(.Subtract, .Number { value: 0 }, v) { .Ok(n) => n, .Err(why) => fail sh.mistake(at, why.message) }
+        }
+        .Binary { op, sides, at } => {
+            if op == .And || op == .Or {
+                let what = "`${op.symbol()}`"
+                let left = truth(mut sh, sides[0], at, what)?
+                // The right side is not evaluated if the left one settles it.
+                if left == (op == .Or) { return .Bool { value: left } }
+                return .Bool { value: truth(mut sh, sides[1], at, what)? }
+            }
+            let a = eval(mut sh, sides[0])?
+            let b = eval(mut sh, sides[1])?
+            match try apply(op, a, b) { .Ok(v) => v, .Err(why) => fail sh.mistake(at, why.message) }
+        }
+        .Try { steps } => {
+            let flow = run_step(mut sh, steps[0])
+            if flow != .Continue && flow != .Stop { fail Halt { flow } }
+            sh.stopped = .None
+            .Bool { value: sh.status == 0 }
+        }
+    }
+}
+
+/// Whether evaluating `e` leaves every variable as it is. A `$(...)` runs in a copy of the shell.
+fn is_quiet(e: frontend.Expr) -> bool {
+    match e {
+        .Number { .. } | .Bool { .. } | .Text { .. } | .Output { .. } | .Name { .. } => true,
+        .List { items } => all_quiet(items),
+        .Index { sides, .. } | .Binary { sides, .. } => all_quiet(sides),
+        .Not { of, .. } | .Negative { of, .. } => all_quiet(of),
+        .Call { call } => frontend.is_native(call.name) && all_quiet(call.args),
+        .Try { .. } => false,
+    }
+}
+
+fn all_quiet(list: Vec<frontend.Expr>) -> bool {
+    for e in list { if !is_quiet(e) { return false } }
+    true
+}
+
+/// Where the list is that `e` names, so that it can be used without copying it.
+fn named_list(sh: Shell, e: frontend.Expr) -> Option<(u64, u64, u64)> {
+    match e {
+        .Name { name, .. } => match sh.find(name) {
+            .Some((f, b, i)) => if sh.frames[f].blocks[b][i].value is .List { .. } { .Some((f, b, i)) } else { .None },
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// `list[index]` without copying the list. None if it has to be evaluated in the general way, which
+/// also reports what is wrong with it.
+fn item(mut sh: Shell, sides: Vec<frontend.Expr>) -> Option<Value>
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let .Number { value: at } = (match sides[1] {
+        .Number { .. } | .Name { .. } | .Binary { .. } if is_quiet(sides[1]) && named_list(sh, sides[0]) is .Some(_) => eval(mut sh, sides[1])?,
+        _ => return .None,
+    }) else { return .None }
+    let .Some((f, b, i)) = named_list(sh, sides[0]) else { return .None }
+    match sh.frames[f].blocks[b][i].value {
+        .List { items } => if at >= 0 && at.to_u64() < items.len() { .Some(items[at.to_u64()].clone()) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Does `set name = name + more` for lists by adding to the list in place, so that building a long
+/// one takes time in proportion to its length. False if this is something else, and nothing was done.
+fn extend(mut sh: Shell, name: str, value: frontend.Expr) -> bool
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let .Binary { op: .Add, sides, .. } = value else { return false }
+    let .Name { name: left, .. } = sides[0] else { return false }
+    let .List { items: written } = sides[1] else { return false }
+    if left != name || named_list(sh, sides[0]) is .None || !all_quiet(written) { return false }
+    let .List { items: more } = eval(mut sh, sides[1])? else { return false }
+    let .Some((f, b, i)) = named_list(sh, sides[0]) else { return false }
+    let old = std.mem.replace(mut sh.frames[f].blocks[b][i].value, .Bool { value: false })
+    sh.frames[f].blocks[b][i].value = match move old {
+        .List { items } => {
+            for v in more { items.push(v.clone()) }
+            .List { items }
+        }
+        other => other,
+    }
+    true
+}
+
+/// Evaluates something that must be true or false. `what` needs it.
+fn truth(mut sh: Shell, e: frontend.Expr, at: u64, what: str) -> bool
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    match eval(mut sh, e)? {
+        .Bool { value } => value,
+        v => fail sh.mistake(at, "$what needs true or false, not ${v.kind()}"),
+    }
+}
+
+/// Runs a call and gives what it returned, if anything.
+fn run_call(mut sh: Shell, call: frontend.Call) -> Option<Value>
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    if frontend.is_native(call.name) { return .Some(run_native(mut sh, call)?) }
+    let args: Vec<Value> = []
+    for a in call.args { args.push(eval(mut sh, a)?) }
+    let .Some(f) = sh.function(call.name) else { fail sh.mistake(call.at, "there is no function `${call.name}`") }
+    let wanted = sh.functions[f].params.len()
+    if args.len() != wanted {
+        fail sh.mistake(call.at, "`${call.name}` takes ${count(wanted, "argument")}, not ${args.len()}")
+    }
+    // As in a loop, an interactive shell has to look for Ctrl-C itself.
+    if sh.mode == .OwnGroup && platform.interrupted(0) { fail Halt { flow: interrupted(mut sh) } }
+    if sh.depth > MAX_CALL_DEPTH { fail sh.mistake(call.at, "functions call each other too deeply") }
+    if sh.frames.len() == 0 { sh.frames.push(Frame { blocks: [[]] }) }
+    let params: Vec<Variable> = []
+    for i in 0..args.len() { params.push(Variable { name: sh.functions[f].params[i].clone(), value: std.mem.replace(mut args[i], .Bool { value: false }) }) }
+    sh.frames.push(Frame { blocks: [params] })
+    let caller = sh.source
+    sh.source = sh.functions[f].source
+    let body = sh.functions[f].spare.pop() ?? sh.functions[f].body.clone()
+    let flow = run_block(mut sh, body)
+    sh.functions[f].spare.push(move body)
+    sh.source = caller
+    sh.frames.truncate(sh.frames.len() - 1)
+    let value = std.mem.replace(mut sh.returned, .None)
+    if flow != .Continue && flow != .Return { fail Halt { flow } }
+    sh.status = 0
+    value
+}
+
+fn count(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// Runs a function of the language itself.
+fn run_native(mut sh: Shell, call: frontend.Call) -> Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let name = call.name.clone()
+    let wanted: u64 = match name { "contains" | "ends_with" | "starts_with" => 2, _ => 1 }
+    if call.args.len() != wanted {
+        fail sh.mistake(call.at, "`$name` takes ${count(wanted, "argument")}, not ${call.args.len()}")
+    }
+    if name == "files" { return files(mut sh, call)? }
+    if name == "len" && named_list(sh, call.args[0]) is .Some((f, b, i)) {
+        if sh.frames[f].blocks[b][i].value is .List { items } { return .Number { value: items.len().to_i64() } }
+    }
+    let first = eval(mut sh, call.args[0])?
+    if wanted == 1 {
+        return match (name, first) {
+            ("len", .List { items }) => .Number { value: items.len().to_i64() },
+            ("len", .Text { bytes }) => .Number { value: std.text.grapheme_count(std.text.from_utf8_lossy(bytes.view_of())).to_i64() },
+            ("lines", .Text { bytes }) => lines(bytes),
+            ("number", .Number { value }) => .Number { value },
+            ("number", .Text { bytes }) => {
+                let shown = std.text.from_utf8_lossy(bytes.view_of())
+                let value: Option<i64> = try std.num.parse_i64(shown.trim())
+                match value {
+                    .Some(value) => .Number { value },
+                    .None => fail sh.mistake(call.at, "`$shown` is not a whole number"),
+                }
+            }
+            (_, v) => fail sh.mistake(call.at, "`$name` does not work on ${v.kind()}"),
+        }
+    }
+    let second = eval(mut sh, call.args[1])?
+    match (first, second) {
+        (.List { items }, v) if name == "contains" => {
+            let found = false
+            for i in items { if same(i, v) { found = true } }
+            .Bool { value: found }
+        }
+        (.Text { bytes: a }, .Text { bytes: b }) => {
+            let x = a.view_of()
+            let y = b.view_of()
+            .Bool { value: match name {
+                "starts_with" => x.len() >= y.len() && x[0..y.len()] == y,
+                "ends_with" => x.len() >= y.len() && x[x.len() - y.len()..x.len()] == y,
+                _ => holds(x, y),
+            } }
+        }
+        (a, b) => fail sh.mistake(call.at, "`$name` does not work on ${a.kind()} and ${b.kind()}"),
+    }
+}
+
+fn holds(text: [u8], part: [u8]) -> bool {
+    if part.len() > text.len() { return false }
+    for i in 0..text.len() - part.len() + 1 { if text[i..i + part.len()] == part { return true } }
+    false
+}
+
+/// The lines of `text`, without their line breaks. A break at the end does not start another line.
+fn lines(text: std.bytes.Bytes) -> Value {
+    let all = text.view_of()
+    let items: Vec<Value> = []
+    let from: u64 = 0
+    while from < all.len() {
+        let to = std.bytes.find_byte(all, from, all.len(), '\n')
+        let line = std.bytes.Bytes.new()
+        line.push_bytes(all[from..if to > from && all[to - 1] == '\r' { to - 1 } else { to }])
+        items.push(.Text { bytes: line })
+        from = to + 1
+    }
+    .List { items }
+}
+
+/// The files that match a pattern, sorted; none if nothing matches. In a quoted pattern only what is
+/// written there is live, not the text of variables in it.
+fn files(mut sh: Shell, call: frontend.Call) -> Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let pattern = Pattern.new()
+    match call.args[0] {
+        .Text { word } => {
+            for part in word.parts {
+                match part {
+                    .Text { bytes, .. } => pattern.push(bytes, true),
+                    _ => {
+                        let v = eval(mut sh, .Text { word: frontend.Word { parts: [part.clone()], at: word.at } })?
+                        if v.to_bytes() is .Some(b) { pattern.push(b.view_of(), false) }
+                    }
+                }
+            }
+        }
+        other => match eval(mut sh, other)? {
+            .Text { bytes } => pattern.push(bytes.view_of(), true),
+            v => fail sh.mistake(call.at, "`files` does not work on ${v.kind()}"),
+        },
+    }
+    let found: Vec<std.bytes.Bytes> = []
+    find_files(pattern, 0, std.bytes.Bytes.new(), mut found)
+    let items: Vec<Value> = []
+    for f in found { items.push(.Text { bytes: f.clone() }) }
+    .List { items }
+}

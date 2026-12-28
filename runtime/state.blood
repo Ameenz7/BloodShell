@@ -2,13 +2,42 @@
 namespace runtime
 
 pub struct Shell {
-    /// Given to every program. `$name` reads it too; there are no other variables yet.
+    /// Given to every program.
     pub env: std.sys.EnvMap
     /// `$?`
     pub status: u8 = 0
     pub mode: platform.Foreground
     /// How the terminal was set up after the last command that ended normally.
     pub modes: Option<std.sys.TtyMode> = .None
+    /// Variables: the script's own first, then those of each function that is running.
+    frames: Vec<Frame> = []
+    functions: Vec<Function> = []
+    /// What is running and what defined the functions, for messages. `source` is the current one.
+    sources: Vec<Source> = []
+    source: u64 = 0
+    /// How many blocks and expressions are being evaluated inside each other.
+    depth: u64 = 0
+    /// Where the command failed that is ending the script, until that has been reported.
+    stopped: Option<str> = .None
+    /// What the function that is ending returns.
+    returned: Option<Value> = .None
+}
+
+struct Source { name: str, text: Vec<u8> }
+
+struct Variable { name: str, value: Value }
+
+/// One list of variables for each open block, innermost last.
+struct Frame { blocks: Vec<Vec<Variable>> }
+
+/// `spare` holds copies of `body` that no call is using. A call cannot borrow the body from the shell
+/// it changes, and copying a long one each time would take longer than running it.
+struct Function {
+    name: str
+    params: Vec<str>
+    body: Vec<frontend.Statement>
+    source: u64
+    spare: Vec<Vec<frontend.Statement>> = []
 }
 
 /// A shell in the current directory with `env`.
@@ -20,12 +49,89 @@ pub fn Shell.new(move env: std.sys.EnvMap, mode: platform.Foreground) -> Shell n
     sh
 }
 
-/// Sets a variable. False if the name or value cannot be one, such as a value with a NUL byte.
+/// Makes the script's arguments available as `args`.
+pub fn Shell.set_arguments(mut sh: Shell, args: Vec<std.bytes.Bytes>) {
+    let items: Vec<Value> = []
+    for a in args { items.push(.Text { bytes: a.clone() }) }
+    let _ = sh.declare("args", .List { items })
+}
+
+/// Sets an environment variable. False if the name or value cannot be one, such as a value with a
+/// NUL byte.
 pub fn Shell.set(mut sh: Shell, name: str, value: [u8]) -> bool {
     match try sh.env.clone().set_bytes(name, value) {
         .Ok(env) => { sh.env = env; true }
         .Err(_) => false,
     }
+}
+
+/// The place of a function in `functions`.
+fn Shell.function(sh: Shell, name: str) -> Option<u64> {
+    for i in 0..sh.functions.len() { if sh.functions[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Where a variable is: its frame, block and place. A function sees its own variables and those of
+/// the script outside any block.
+fn Shell.find(sh: Shell, name: str) -> Option<(u64, u64, u64)> {
+    if sh.frames.len() == 0 { return .None }
+    let f = sh.frames.len() - 1
+    let b = sh.frames[f].blocks.len()
+    while b > 0 {
+        b -= 1
+        for i in 0..sh.frames[f].blocks[b].len() { if sh.frames[f].blocks[b][i].name == name { return .Some((f, b, i)) } }
+    }
+    if f > 0 { for i in 0..sh.frames[0].blocks[0].len() { if sh.frames[0].blocks[0][i].name == name { return .Some((0, 0, i)) } } }
+    .None
+}
+
+/// The value of a variable, or else of an environment variable.
+fn Shell.value(sh: Shell, name: str) -> Option<Value> {
+    if sh.find(name) is .Some((f, b, i)) { return .Some(sh.frames[f].blocks[b][i].value.clone()) }
+    match sh.env.get_bytes(name) { .Some(bytes) => .Some(.Text { bytes }), .None => .None }
+}
+
+/// Makes a variable. False if the script, or the function that is running, has one of that name.
+fn Shell.declare(mut sh: Shell, name: str, move value: Value) -> bool {
+    if sh.frames.len() == 0 { sh.frames.push(Frame { blocks: [[]] }) }
+    let f = sh.frames.len() - 1
+    if sh.find(name) is .Some((at, _, _)) { if at == f { return false } }
+    let b = sh.frames[f].blocks.len() - 1
+    sh.frames[f].blocks[b].push(Variable { name: name.clone(), value })
+    true
+}
+
+/// Changes a variable that exists. False if there is none.
+fn Shell.assign(mut sh: Shell, name: str, move value: Value) -> bool {
+    let .Some((f, b, i)) = sh.find(name) else { return false }
+    sh.frames[f].blocks[b][i].value = value
+    true
+}
+
+fn Shell.forget(mut sh: Shell, name: str) {
+    if sh.find(name) is .Some((f, b, i)) {
+        let kept: Vec<Variable> = []
+        for n in 0..sh.frames[f].blocks[b].len() { if n != i { kept.push(sh.frames[f].blocks[b][n].clone()) } }
+        sh.frames[f].blocks[b] = kept
+    }
+}
+
+fn Shell.enter_block(mut sh: Shell) {
+    if sh.frames.len() == 0 { sh.frames.push(Frame { blocks: [[]] }) }
+    let f = sh.frames.len() - 1
+    sh.frames[f].blocks.push([])
+}
+
+fn Shell.leave_block(mut sh: Shell) {
+    let f = sh.frames.len() - 1
+    sh.frames[f].blocks.truncate(sh.frames[f].blocks.len() - 1)
+}
+
+/// `name:line:column` of an offset in what is running.
+fn Shell.place(sh: Shell, at: u64) -> str {
+    if sh.source >= sh.sources.len() { return "bsh" }
+    let (line, col) = frontend.position(sh.sources[sh.source].text, at)
+    "${sh.sources[sh.source].name}:$line:$col"
 }
 
 pub fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bsh: $text") }

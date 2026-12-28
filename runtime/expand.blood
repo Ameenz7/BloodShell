@@ -26,8 +26,10 @@ fn tilde_at(bytes: [u8], assigning: bool) -> u64 {
     if eq < bytes.len() { eq + 1 } else { 0 }
 }
 
-fn build(sh: Shell, w: frontend.Word, assigning: bool) -> Pattern fails { ExpandError } {
+/// Puts a word together; `outputs` is what each `$(...)` in it printed.
+fn build(sh: Shell, w: frontend.Word, assigning: bool, outputs: Vec<std.bytes.Bytes>) -> Pattern fails { ExpandError } {
     let out = Pattern.new()
+    let used: u64 = 0
     for i in 0..w.parts.len() {
         match w.parts[i] {
             .Text { bytes, quoted } => {
@@ -49,29 +51,63 @@ fn build(sh: Shell, w: frontend.Word, assigning: bool) -> Pattern fails { Expand
                 if name == "?" {
                     out.push(std.bytes.of_str("${sh.status}"), false)
                 } else {
-                    let .Some(value) = sh.env.get_bytes(name) else {
-                        fail ExpandError { message: "`$$$name` is not set" }
+                    let .Some(value) = sh.value(name) else { fail ExpandError { message: "`$$$name` is not defined" } }
+                    let .Some(bytes) = value.to_bytes() else {
+                        fail ExpandError { message: "`$$$name` is a list; use it as a whole argument, without quotes, or take one item with `let`" }
                     }
-                    out.push(value.view_of(), false)
+                    out.push(bytes.view_of(), false)
                 }
             }
-            .Output { .. } => fail ExpandError { message: "`$$(...)` is not supported yet" },
+            .Output { .. } => {
+                if used >= outputs.len() { fail ExpandError { message: "`$$(...)` has not run" } }
+                out.push(outputs[used].view_of(), false)
+                used += 1
+            }
         }
     }
     out
 }
 
 /// The value of a word that is always one piece of text, such as `NAME=word`.
-pub fn expand_value(sh: Shell, w: frontend.Word) -> std.bytes.Bytes fails { ExpandError } {
-    let p = build(sh, w, false)?
+pub fn expand_value(mut sh: Shell, w: frontend.Word) -> std.bytes.Bytes
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Cut } {
+    let p = put_together(mut sh, w, false)?
     p.text
 }
 
-/// The arguments for `w`: one, or the matching files if it has unquoted wildcards. A pattern that
+/// Runs each `$(...)` in `w` and builds the word. A variable that is not defined, or is a list where
+/// text is needed, is a mistake as in code, so that `||` cannot hide a mistyped name.
+fn put_together(mut sh: Shell, w: frontend.Word, assigning: bool) -> Pattern
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Cut } {
+    let outputs = capture_all(mut sh, w)?
+    build(sh, w, assigning, outputs) catch {
+        ExpandError { message } => fail Cut { flow: sh.mistake(w.at, message).flow }
+    }
+}
+
+/// The same without running anything: a `$(...)` is an error.
+fn expand_quietly(sh: Shell, w: frontend.Word) -> std.bytes.Bytes fails { ExpandError } {
+    let p = build(sh, w, false, [])?
+    p.text
+}
+
+/// The arguments for `w`: one, the items of a list, or the matching files if it has unquoted wildcards. A pattern that
 /// matches nothing is passed on as written, as in Bash. `assigning` is for `export NAME=~/x`.
-pub fn expand(sh: Shell, w: frontend.Word, assigning: bool, mut out: Vec<std.bytes.Bytes>)
-    needs { std.sys.Fs } fails { ExpandError } {
-    let p = build(sh, w, assigning)?
+pub fn expand(mut sh: Shell, w: frontend.Word, assigning: bool, mut out: Vec<std.bytes.Bytes>)
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Cut } {
+    if w.parts.len() == 1 {
+        match w.parts[0] {
+            .Var { name, quoted: false } => if sh.value(name) is .Some(.List { items }) {
+                for v in items {
+                    let .Some(b) = v.to_bytes() else { fail Cut { flow: sh.mistake(w.at, "`$$$name` has a list in it").flow } }
+                    out.push(b)
+                }
+                return
+            },
+            _ => {}
+        }
+    }
+    let p = put_together(mut sh, w, assigning)?
     if p.any {
         let before = out.len()
         find_files(p, 0, std.bytes.Bytes.new(), mut out)

@@ -78,8 +78,9 @@ fn Session.read(mut s: Session, terminal: platform.Terminal) -> Entry
                 changed = true
             }
             .Input => match platform.read_key_byte()? {
-                .Some(b) => s.keys.push(b),
-                .None => return .End,
+                .Byte { byte } => s.keys.push(byte),
+                .Nothing => {}
+                .End => return .End,
             },
         }
         while s.keys.next(paused) is .Some(input) {
@@ -122,12 +123,14 @@ fn Session.read_plain(s: Session, terminal: platform.Terminal) -> Entry
         match terminal.wait(-1)? {
             .Interrupt => { std.sys.Stdio.eprintln(""); return .Interrupted }
             .Input => {
-                let .Some(b) = platform.read_key_byte()? else {
-                    std.sys.Stdio.eprintln("")
-                    return if text.is_empty() { .End } else { .Text { text: std.text.from_utf8_lossy(text.view_of()) } }
+                match platform.read_key_byte()? {
+                    .Byte { byte } => { text.push_byte(byte); if byte != '\n' { continue } }
+                    .Nothing => continue,
+                    .End => {
+                        std.sys.Stdio.eprintln("")
+                        return if text.is_empty() { .End } else { .Text { text: std.text.from_utf8_lossy(text.view_of()) } }
+                    }
                 }
-                text.push_byte(b)
-                if b != '\n' { continue }
                 if !((try frontend.parse(text.view_of())) is .Err(.Incomplete { .. })) {
                     return .Text { text: std.text.from_utf8_lossy(text.view_of()) }
                 }
@@ -144,6 +147,7 @@ fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdi
     let terminal = platform.take_terminal()?
     defer platform.Terminal.give_back(move terminal)
     let sh = runtime.Shell.new(std.sys.Env.snapshot(), .OwnGroup)
+    sh.set_arguments([])
     let term = sh.env.get("TERM") ?? ""
     let plain = term.is_empty() || term == "dumb"
     let coloured = (sh.env.get("NO_COLOR") ?? "").is_empty()

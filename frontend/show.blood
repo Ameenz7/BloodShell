@@ -2,19 +2,89 @@
 /// text in double quotes: `echo 'a b' | wc -l` is `[echo]["a b"] | [wc][-l]`.
 namespace frontend
 
-pub fn show(s: Script) -> str {
+pub fn show(s: Script) -> str { show_all(s.statements) }
+
+fn show_all(statements: Vec<Statement>) -> str {
     let out = ""
-    for i in 0..s.statements.len() {
+    for i in 0..statements.len() {
         if i > 0 { out.push("; ") }
-        let st = s.statements[i]
-        out.push(show_pipeline(st.first))
-        for c in st.rest {
-            out.push(if c.joiner == .And { " && " } else { " || " })
-            out.push(show_pipeline(c.pipeline))
-        }
-        if st.background { out.push(" &") }
+        out.push(show_statement(statements[i]))
     }
     out
+}
+
+fn show_statement(s: Statement) -> str {
+    match s {
+        .Chain { first, rest, .. } => {
+            let out = show_step(first)
+            for c in rest {
+                out.push(if c.joiner == .And { " && " } else { " || " })
+                out.push(show_step(c.step))
+            }
+            out
+        }
+        .Let { name, value, .. } => "let $name = ${show_expr(value)}",
+        .Set { name, value, .. } => "set $name = ${show_expr(value)}",
+        .Function { name, params, body } => {
+            let names = ""
+            for i in 0..params.len() { names = "$names${if i > 0 { ", " } else { "" }}${params[i]}" }
+            "fn $name($names) { ${show_all(body)} }"
+        },
+        .If { branches, otherwise } => {
+            let out = ""
+            for b in branches {
+                if !out.is_empty() { out.push(" else ") }
+                out.push("if ${show_expr(b.condition)} { ${show_all(b.body)} }")
+            }
+            if otherwise.len() > 0 { out.push(" else { ${show_all(otherwise)} }") }
+            out
+        }
+        .For { name, items, body, .. } => "for $name in ${show_expr(items)} { ${show_all(body)} }",
+        .While { condition, body, .. } => "while ${show_expr(condition)} { ${show_all(body)} }",
+        .Return { value } => match value { .Some(v) => "return ${show_expr(v)}", .None => "return" },
+        .Break => "break",
+        .Continue => "continue",
+    }
+}
+
+fn show_step(s: Step) -> str {
+    match s { .Pipeline { pipeline } => show_pipeline(pipeline), .Call { call } => show_call(call) }
+}
+
+fn show_call(c: Call) -> str { "${c.name}(${show_list(c.args)})" }
+
+fn show_list(items: Vec<Expr>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out.push(", ") }
+        out.push(show_expr(items[i]))
+    }
+    out
+}
+
+/// Every operation is in brackets, to show what binds to what.
+fn show_expr(e: Expr) -> str {
+    match e {
+        .Number { value } => "$value",
+        .Bool { value } => "$value",
+        .Text { word } | .Output { word } => show_word(word),
+        .Name { name, .. } => name.clone(),
+        .List { items } => "[${show_list(items)}]",
+        .Call { call } => show_call(call),
+        .Index { sides, .. } => "${show_expr(sides[0])}[${show_expr(sides[1])}]",
+        .Not { of, .. } => "(not ${show_expr(of[0])})",
+        .Negative { of, .. } => "(-${show_expr(of[0])})",
+        .Binary { op, sides, .. } => "(${show_expr(sides[0])} ${op.symbol()} ${show_expr(sides[1])})",
+        .Try { steps } => "(try ${show_step(steps[0])})",
+    }
+}
+
+pub fn Operator.symbol(op: Operator) -> str {
+    match op {
+        .Or => "or", .And => "and", .Equal => "==", .NotEqual => "!=", .Less => "<", .LessEqual => "<=",
+        .More => ">", .MoreEqual => ">=", .Add => "+", .Subtract => "-", .Multiply => "*", .Divide => "/",
+        .Remainder => "%",
+    }
 }
 
 fn show_pipeline(p: Pipeline) -> str {

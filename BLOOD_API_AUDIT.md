@@ -96,3 +96,8 @@ builds need a Haswell or Zen CPU or newer, and `ProcSys` does not exist on Windo
 ## Not yet audited
 
 `Fs` metadata, concurrency under a REPL.
+
+## Slow in 0.0.25
+
+`std.ffi.CStr.from_bytes` takes about 5 microseconds for each string, however short (measured in a release build).
+`platform.CText` puts all the strings for `execve` in one buffer instead. Single calls still use `CStr`.

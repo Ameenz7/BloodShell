@@ -1,7 +1,7 @@
 # BloodShell
 
-A Unix-style shell written in [Blood](https://blood-lang.org/). It is young: it runs programs and
-pipelines, interactively or from scripts, but **has no scripting language yet**.
+A Unix-style shell written in [Blood](https://blood-lang.org/). It is young: it runs programs,
+pipelines and scripts, but has no job control or configuration file yet.
 
 ```console
 $ build/bsh
@@ -40,16 +40,30 @@ Pasted text never runs until you press Enter.
 
 A command that starts with a space is not saved. Settings last for the session: `export` them before starting `bsh`.
 
+Scripts have variables, conditions, loops and functions, and stop when a command fails:
+
+```bsh
+let count = 0
+for file in files("*.txt") {
+    cp $file "backup/$file"
+    set count = count + 1
+}
+if try grep -q TODO notes.txt { echo "saved $count files, with work left" }
+```
+
+[Writing scripts](docs/SCRIPTING.md) explains it all, including what happens when something fails.
+
 ```text
 bsh                 start a shell, or run the script on standard input
-bsh FILE            run a script
+bsh FILE [ARG...]   run a script, which finds the ARGs in `args`
 bsh -c SOURCE       run SOURCE
 bsh --parse SOURCE  show how SOURCE is parsed, without running it
 ```
 
 ## Different from Bash
 
-- A variable is always one argument, even if it contains spaces.
+- A script stops when a command fails. Write `|| true` where that is fine.
+- A variable is always one argument, even if it contains spaces. Only a list gives several.
 - Using a variable that isn't set is an error, so `rm -r $dir/` cannot become `rm -r /`.
 - A pipeline fails if any command in it fails, not only the last. A program cut off because the next
   one stopped reading, as in `yes | head -1`, has not failed. Note that `grep` fails if it finds nothing.
@@ -70,7 +84,7 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 
 ## Known limits
 
-- No `&`, `$(...)`, here-documents, or scripting (`let`, `if`, functions).
+- No `&` or here-documents, no fractions, and what a function prints can be piped only through `$(...)`.
 - No configuration file yet, no undo in the editor, and completion does not know the options of programs.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
@@ -78,4 +92,4 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 - A pipeline that opens both ends of one FIFO, such as `echo x > p | cat p`, waits forever. Ctrl-C ends it.
 - Wildcards skip file names that are not UTF-8.
 
-See the [grammar](docs/GRAMMAR.md), [ROADMAP](ROADMAP.md), [ARCHITECTURE](ARCHITECTURE.md) and the [Blood API audit](BLOOD_API_AUDIT.md).
+See [writing scripts](docs/SCRIPTING.md), the [grammar](docs/GRAMMAR.md), [ROADMAP](ROADMAP.md), [ARCHITECTURE](ARCHITECTURE.md) and the [Blood API audit](BLOOD_API_AUDIT.md).

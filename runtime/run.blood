@@ -1,70 +1,238 @@
 /// Runs parsed scripts.
 namespace runtime
 
-/// The first thing in `s` that cannot run yet. Checked before anything runs, so that a script
-/// never stops half-way for this reason.
-pub fn unsupported(s: frontend.Script) -> Option<(u64, str)> {
-    for st in s.statements {
-        if st.background { return .Some((st.first.commands[0].at, "running in the background with `&` is not supported yet")) }
-        if unsupported_in(st.first) is .Some(why) { return .Some(why) }
-        for c in st.rest { if unsupported_in(c.pipeline) is .Some(why) { return .Some(why) } }
-    }
-    .None
-}
-
-const OUTPUT: str = "`$$(...)` is not supported yet"
-
-fn unsupported_in(p: frontend.Pipeline) -> Option<(u64, str)> {
-    for c in p.commands {
-        for w in c.words { if has_output(w) { return .Some((w.at, OUTPUT)) } }
-        for e in c.env { if has_output(e.value) { return .Some((e.value.at, OUTPUT)) } }
-        for r in c.redirects {
-            match r {
-                .Read { path, .. } | .Write { path, .. } | .WriteBoth { path, .. } => {
-                    if has_output(path) { return .Some((path.at, OUTPUT)) }
-                }
-                .Copy { .. } => {}
-            }
-        }
-    }
-    .None
-}
-
-fn has_output(w: frontend.Word) -> bool {
-    for p in w.parts { if p is .Output { .. } { return true } }
-    false
-}
-
-/// Parses and runs `src`, reporting errors as `name:line:column`. Unfinished source is an error.
+/// Parses and runs `src`, reporting errors as `name:line:column`. Unfinished source is an error, and
+/// source with any error does not start.
 pub fn run_source(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    // Earlier source is still needed if it defined a function.
+    let count = sh.sources.len()
+    if count > 0 {
+        let used = false
+        for f in sh.functions { if f.source == count - 1 { used = true } }
+        if !used { sh.sources.truncate(count - 1) }
+    }
+    sh.source = sh.sources.len()
+    sh.sources.push(Source { name: name.clone(), text: src.to_vec() })
     match try frontend.parse(src) {
-        .Ok(script) => run_script(mut sh, name, src, script),
-        .Err(e) => { report(name, src, e.at(), e.message()); sh.status = 2; .Continue }
+        .Ok(script) => run_script(mut sh, script),
+        .Err(e) => { complain("${sh.place(e.at())}: ${e.message()}"); sh.status = 2; .Broken }
     }
 }
 
-fn report(name: str, src: [u8], at: u64, message: str) needs { std.sys.Stdio } {
-    let (line, col) = frontend.position(src, at)
-    complain("$name:$line:$col: $message")
-}
-
-/// Runs `script`, which was parsed from `src`.
-pub fn run_script(mut sh: Shell, name: str, src: [u8], script: frontend.Script) -> Flow
-    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
-    if unsupported(script) is .Some(why) {
-        report(name, src, why.0, why.1)
-        sh.status = 2
-        return .Continue
-    }
-    // A failure is reported where it happens; the script goes on, as in Bash.
+/// Runs a whole script. A failed command ends it, except at the prompt, where each statement of a
+/// line stands for itself.
+fn run_script(mut sh: Shell, script: frontend.Script) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    // Functions can be used above the place where they are written.
     for st in script.statements {
-        let flow = run_pipeline(mut sh, st.first)
-        if flow != .Continue { return flow }
-        for c in st.rest {
-            if (c.joiner == .And) != (sh.status == 0) { continue }
-            flow = run_pipeline(mut sh, c.pipeline)
-            if flow != .Continue { return flow }
+        match st {
+            .Function { name, params, body } => {
+                let f = Function { name: name.clone(), params: params.clone(), body: body.clone(), source: sh.source }
+                match sh.function(name) { .Some(i) => sh.functions[i] = f, .None => sh.functions.push(f) }
+            }
+            _ => {}
         }
+    }
+    let last = script.statements.len()
+    for i in 0..last {
+        let flow = run_statement(mut sh, script.statements[i])
+        if flow == .Stop {
+            if sh.mode == .OwnGroup { sh.stopped = .None; continue }
+            if i + 1 < last { sh.report_stop() }
+        }
+        if flow != .Continue { sh.stopped = .None; return flow }
     }
     .Continue
+}
+
+/// Says once why the statements that follow are not run.
+fn Shell.report_stop(mut sh: Shell) needs { std.sys.Stdio } {
+    match std.mem.replace(mut sh.stopped, .Some("")) {
+        .Some(place) => if !place.is_empty() { complain("$place: stopped, because this failed with status ${sh.status}") },
+        .None => {}
+    }
+}
+
+/// Runs statements that have variables of their own.
+fn run_block(mut sh: Shell, statements: Vec<frontend.Statement>) -> Flow
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    sh.depth += 1
+    sh.enter_block()
+    let out: Flow = .Continue
+    for i in 0..statements.len() {
+        out = run_statement(mut sh, statements[i])
+        if out == .Stop && i + 1 < statements.len() { sh.report_stop() }
+        if out != .Continue { break }
+    }
+    sh.leave_block()
+    sh.depth -= 1
+    out
+}
+
+fn run_statement(mut sh: Shell, st: frontend.Statement) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    match st {
+        .Chain { first, rest, at } => run_chain(mut sh, first, rest, at),
+        .Function { .. } => .Continue,
+        .Break => .Break,
+        .Continue => .Next,
+        code => run_code(mut sh, code) catch { Halt { flow } => flow },
+    }
+}
+
+fn run_chain(mut sh: Shell, first: frontend.Step, rest: Vec<frontend.Chained>, at: u64) -> Flow
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let flow = run_step(mut sh, first)
+    for c in rest {
+        if flow != .Continue && flow != .Stop { return flow }
+        if (c.joiner == .And) != (sh.status == 0) { continue }
+        sh.stopped = .None
+        flow = run_step(mut sh, c.step)
+    }
+    if flow != .Continue && flow != .Stop { return flow }
+    if sh.status == 0 { .Continue } else { sh.failed(at) }
+}
+
+/// Runs one pipeline or call and sets `$?`. `Continue` and `Stop` both mean that it ended.
+fn run_step(mut sh: Shell, step: frontend.Step) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    match step {
+        .Pipeline { pipeline } => run_pipeline(mut sh, pipeline),
+        .Call { call } => match try run_call(mut sh, call) {
+            .Ok(_) => { sh.status = 0; .Continue }
+            .Err(h) => h.flow,
+        },
+    }
+}
+
+fn run_code(mut sh: Shell, st: frontend.Statement) -> Flow
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    match st {
+        .Let { name, value, at } => {
+            let v = eval(mut sh, value)?
+            if !sh.declare(name, v) { fail sh.mistake(at, "`$name` already exists; use `set` to change it") }
+        }
+        .Set { name, value, at } => {
+            // Checked first, so that a wrong name does not run anything.
+            if sh.find(name) is .None && sh.env.get_bytes(name) is .None { fail sh.mistake(at, "`$name` is not defined; use `let` to create it") }
+            if extend(mut sh, name, value)? { return .Continue }
+            let v = eval(mut sh, value)?
+            if !sh.assign(name, v.clone()) {
+                let .Some(bytes) = v.to_bytes() else { fail sh.mistake(at, "the environment variable `$name` cannot hold a list") }
+                if !sh.set(name, bytes.view_of()) { fail sh.mistake(at, "`$name` cannot hold that value") }
+            }
+        }
+        .If { branches, otherwise } => {
+            for b in branches {
+                if truth(mut sh, b.condition, b.at, "`if`")? { return run_block(mut sh, b.body) }
+            }
+            return run_block(mut sh, otherwise)
+        }
+        .For { name, items, body, at } => {
+            let list = match eval(mut sh, items)? {
+                .List { items: list } => list,
+                v => fail sh.mistake(at, "`for` needs a list, not ${v.kind()}; `lines(...)` splits text"),
+            }
+            for item in list {
+                sh.enter_block()
+                if !sh.declare(name, item.clone()) {
+                    sh.leave_block()
+                    fail sh.mistake(at, "`$name` already exists; choose another name")
+                }
+                let flow = run_block(mut sh, body)
+                sh.leave_block()
+                if after_turn(mut sh, flow)? { break }
+            }
+        }
+        .While { condition, at, body } => {
+            while truth(mut sh, condition, at, "`while`")? {
+                let flow = run_block(mut sh, body)
+                if after_turn(mut sh, flow)? { break }
+            }
+        }
+        .Return { value } => {
+            if value is .Some(e) { sh.returned = .Some(eval(mut sh, e)?) }
+            return .Return
+        }
+        _ => {}
+    }
+    .Continue
+}
+
+/// Whether a loop ends after a turn that ended with `flow`. Fails if more than the loop ends.
+fn after_turn(mut sh: Shell, flow: Flow) -> bool needs { platform.Unix, std.sys.Stdio } fails { Halt } {
+    // An interactive shell has to look for Ctrl-C itself while no program is running.
+    if sh.mode == .OwnGroup && (flow == .Continue || flow == .Next) && platform.interrupted(0) {
+        fail Halt { flow: interrupted(mut sh) }
+    }
+    match flow {
+        .Continue | .Next => false,
+        .Break => true,
+        .Stop => { sh.report_stop(); fail Halt { flow } }
+        _ => fail Halt { flow },
+    }
+}
+
+/// A `$(...)` that failed or was interrupted, or a mistake, which keeps the command around it from
+/// running. `$?` is set.
+@derive(Copy)
+struct Cut { flow: Flow }
+
+/// Runs each `$(...)` in `w` and gives what they printed, in order.
+fn capture_all(mut sh: Shell, w: frontend.Word) -> Vec<std.bytes.Bytes>
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Cut } {
+    let out: Vec<std.bytes.Bytes> = []
+    for p in w.parts {
+        match p {
+            .Output { script, .. } => out.push(capture(mut sh, script)?),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Runs `script` in a copy of the shell, so that nothing it changes remains, and gives what it
+/// printed without the line breaks at the end.
+fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Cut } {
+    let held = platform.Held.new()
+    let job = platform.Job.new(sh.mode)
+    let started = try {
+        let fd = held.scratch()?
+        // Says that a mistake in code ended the copy, which its status alone cannot.
+        let broken = held.scratch()?
+        if job.copy_shell(fd)? {
+            sh.mode = .Shared
+            // Recursion through `$(...)` costs a process each time, so it ends sooner.
+            sh.depth += 50
+            if run_script(mut sh, script) == .Broken { platform.write_to(broken, b"!") ?? () }
+            platform.leave(sh.status)
+        }
+        (fd, broken)
+    }
+    job.foreground()
+    let ends = platform.Job.wait(move job, { => complain("pausing with Ctrl-Z is not supported yet; resumed") })
+    let broken = false
+    let text: Result<std.bytes.Bytes, std.sys.IoError> = match started {
+        .Ok(fds) => {
+            broken = (platform.read_back(fds.1) ?? std.bytes.Bytes.new()).len() > 0
+            try platform.read_back(fds.0)
+        }
+        .Err(e) => .Err(e),
+    }
+    platform.Held.close(move held)
+    let out = match text {
+        .Ok(t) => t,
+        .Err(e) => {
+            complain("${e.path}: ${e.kind.message()}")
+            sh.status = 1
+            fail Cut { flow: .Stop }
+        }
+    }
+    if ends[0].to_code() != 0 {
+        sh.status = ends[0].to_code()
+        if broken { fail Cut { flow: .Broken } }
+        fail Cut { flow: if sh.mode == .OwnGroup && ends[0] == .Signal(2) { .Abandon } else { .Stop } }
+    }
+    let n = out.len()
+    while n > 0 && out.byte(n - 1) == '\n' { n -= 1 }
+    out.truncate(n)
+    out
 }

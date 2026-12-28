@@ -30,7 +30,7 @@ pub extern service Unix {
     fn signal(sig: i32, handler: u64) -> u64 = "signal";
     fn kill(pid: i32, sig: i32) -> i32 = "kill";
     fn wait(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
-    fn access(path: std.ffi.CStr, mode: i32) -> i32 = "access";
+    fn access(@ptr path: [u8], mode: i32) -> i32 = "access";
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";
     fn getpgrp() -> i32 = "getpgrp";
     fn setpgid(pid: i32, pgid: i32) -> i32 fails { std.os.Errno } = "setpgid";
@@ -38,8 +38,10 @@ pub extern service Unix {
     fn fork() -> i32 fails { std.os.Errno } = "fork";
     fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
     fn sigprocmask(how: i32, set: std.sys.SigSet, old: Option<std.sys.SigSet>) -> i32 = "sigprocmask";
-    fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
+    fn execve(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
     fn _exit(status: i32) = "_exit";
+    /// Gives the address where it finds `byte`; `CText` uses it to learn where a buffer is.
+    fn find(@ptr text: [u8], byte: i32, count: u64) -> u64 = "memchr";
 }
 
 @derive(Copy)
@@ -152,13 +154,32 @@ priv fn take_signal(sig: i32, ms: i64) -> bool needs { Unix } {
     (Unix.sigtimedwait(signal_set([sig]), .None, Timespec { seconds: 0, nanos: ms * 1_000_000 }) ?? 0) == sig
 }
 
-/// Addresses of `words` as C strings, ending in 0.
-priv fn c_array(words: Vec<std.bytes.Bytes>) -> Vec<u64> needs { std.mem.Arena } fails { std.Malformed } {
+/// Several C strings in one buffer. `std.ffi.CStr.from_bytes` takes 5 microseconds for each string,
+/// which was a third of the time needed to start a program.
+struct CText { bytes: std.bytes.Bytes }
+
+/// Adds a string made of `parts` and gives its offset.
+priv fn CText.add(mut t: CText, parts: [[u8]]) -> u64 fails { std.Malformed } {
+    let at = t.bytes.len()
+    for p in parts {
+        let nul = std.bytes.find_byte(p, 0, p.len(), 0)
+        if nul < p.len() { fail std.Malformed { at: nul } }
+        t.bytes.push_bytes(p)
+    }
+    t.bytes.push_byte(0)
+    at
+}
+
+/// The addresses of the strings at `offsets`, ending in 0. Valid while `t` exists and is not changed.
+priv fn CText.addresses(t: CText, offsets: Vec<u64>) -> Vec<u64> needs { Unix } {
+    let base = Unix.find(t.bytes.view_of(), t.bytes.byte(0).to_i32(), 1)
     let out: Vec<u64> = []
-    for w in words { out.push(std.ffi.CStr.from_bytes(w.view_of())?.as_ptr()) }
+    for o in offsets { out.push(base + o) }
     out.push(0)
     out
 }
+
+priv fn keep(_t: CText) {}
 
 priv fn signal_set(signals: [i32]) -> std.sys.SigSet {
     let set = std.sys.SigSet { words: [0; 16] }
@@ -184,48 +205,74 @@ pub fn Job.new(mode: Foreground) -> Job { Job { pids: [], mode } }
 pub fn Job.start(mut job: Job, p: Program) needs { Unix } fails { LaunchError } {
     let name = label(p.argv)
     try {
-        let env: Vec<std.bytes.Bytes> = []
-        for e in p.env.entries_bytes() {
-            let kv = e.key.clone()
-            kv.push_byte('=')
-            kv.push_bytes(e.value.view_of())
-            env.push(move kv)
-        }
+        let text = CText { bytes: std.bytes.Bytes.new() }
+        defer keep(text)
+        let _ = text.add([p.path.view_of()])?
+        let args: Vec<u64> = []
+        for a in p.argv { args.push(text.add([a.view_of()])?) }
+        let env: Vec<u64> = []
+        for e in p.env.entries_bytes() { env.push(text.add([e.key.view_of(), b"=", e.value.view_of()])?) }
+        let argv = text.addresses(args)
+        let envp = text.addresses(env)
         let leader = if job.pids.len() > 0 { job.pids[0] } else { 0 }
-        provide { std.mem.Arena } {
-            let argv = c_array(p.argv)?
-            let envp = c_array(env)?
-            let path = std.ffi.CStr.from_bytes(p.path.view_of())?
-            let pid = Unix.fork()?
-            if pid == 0 {
-                let error = become(job.mode, leader, p.fds, path, argv, envp)
-                let failure = launch_error(error, name)
-                let status = failure.to_code().to_i32()
-                write_all(2, std.bytes.of_str("bsh: ${failure.message()}\n")) ?? ()
-                Unix._exit(status)
-            }
-            // Both sides do this, so that it is done whichever runs first. It fails if the program
-            // is running already, having done it itself.
-            if job.mode == .OwnGroup { let _ = Unix.setpgid(pid, if leader == 0 { pid } else { leader }) ?? 0 }
-            job.pids.push(pid)
+        let pid = Unix.fork()?
+        if pid == 0 {
+            // The path is first in `text`.
+            let error = become(job.mode, leader, p.fds, text.bytes.view_of(), argv, envp)
+            let failure = launch_error(error, name)
+            let status = failure.to_code().to_i32()
+            write_all(2, std.bytes.of_str("bsh: ${failure.message()}\n")) ?? ()
+            Unix._exit(status)
         }
+        // Both sides do this, so that it is done whichever runs first. It fails if the program
+        // is running already, having done it itself.
+        if job.mode == .OwnGroup { let _ = Unix.setpgid(pid, if leader == 0 { pid } else { leader }) ?? 0 }
+        job.pids.push(pid)
     } catch {
         std.os.Errno { code } => fail launch_error(std.sys.io_of(code, name), name),
         std.Malformed { .. } => fail LaunchError.Os { program: name, message: "contains a NUL byte" },
     }
 }
 
+/// Makes a copy of the shell itself in this job, with its output going to `output`. True in the
+/// copy, which must end with `leave`. Programs it starts stay in its process group.
+pub fn Job.copy_shell(mut job: Job, output: i32) -> bool needs { Unix } fails { std.sys.IoError } {
+    try {
+        let pid = Unix.fork()?
+        if pid == 0 {
+            join(job.mode, 0)?
+            let _ = Unix.dup2(output, 1)?
+            accept_signals(job.mode)
+            return true
+        }
+        if job.mode == .OwnGroup { let _ = Unix.setpgid(pid, pid) ?? 0 }
+        job.pids.push(pid)
+        false
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "copy of the shell") }
+}
+
+/// Ends this process at once.
+pub fn leave(status: u8) needs { Unix } { Unix._exit(status.to_i32()) }
+
+/// In a new process: enters the job's process group, with the usual reactions to signals.
+priv fn join(mode: Foreground, leader: i32) needs { Unix } fails { std.os.Errno } {
+    if mode != .OwnGroup { return }
+    let _ = Unix.setpgid(0, leader)?
+    for sig in [SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU] { let _ = Unix.signal(sig, 0) }
+}
+
+/// The last step, so that a signal cannot act while the setup is half done.
+priv fn accept_signals(mode: Foreground) needs { Unix } {
+    if mode == .OwnGroup { let _ = Unix.sigprocmask(std.sys.SIG_SETMASK, signal_set([]), .None) }
+}
+
 /// In the new process: turns it into the program. Returns only if that fails.
-priv fn become(mode: Foreground, leader: i32, fds: [i32; 10], path: std.ffi.CStr, argv: [u64], envp: [u64])
+priv fn become(mode: Foreground, leader: i32, fds: [i32; 10], path: [u8], argv: [u64], envp: [u64])
     -> std.sys.IoError needs { Unix } {
     try {
-        if mode == .OwnGroup {
-            let _ = Unix.setpgid(0, leader)?
-            for sig in [SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU] { let _ = Unix.signal(sig, 0) }
-        }
+        join(mode, leader)?
         for i in 0..NAMED { if fds[i] >= FIRST_OWN { let _ = Unix.dup2(fds[i], i.to_i32())? } }
-        // Last, so that a signal cannot act while the setup is half done.
-        if mode == .OwnGroup { let _ = Unix.sigprocmask(std.sys.SIG_SETMASK, signal_set([]), .None) }
+        accept_signals(mode)
         let _ = Unix.execve(path, argv, envp)?
         std.sys.io(.Invalid, "")
     } catch { std.os.Errno { code } => std.sys.io_of(code, "") }
@@ -285,11 +332,10 @@ pub fn Job.wait(move job: Job, on_stop: () -> ()) -> Vec<ExitStatus> needs { Uni
 }
 
 priv fn can(path: std.bytes.Bytes, mode: i32) -> bool needs { Unix } {
-    provide { std.mem.Arena } {
-        match try std.ffi.CStr.from_bytes(path.view_of()) {
-            .Ok(c) => Unix.access(c, mode) == 0,
-            .Err(_) => false,
-        }
+    let text = CText { bytes: std.bytes.Bytes.new() }
+    match try text.add([path.view_of()]) {
+        .Ok(_) => Unix.access(text.bytes.view_of(), mode) == 0,
+        .Err(_) => false,
     }
 }
 

@@ -17,6 +17,7 @@ Package {
             "ioctl",
             "kill",
             "lseek",
+            "memchr",
             "memfd_create",
             "open",
             "pipe2",

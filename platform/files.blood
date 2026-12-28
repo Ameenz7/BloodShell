@@ -157,6 +157,29 @@ pub fn Held.feed(mut h: Held, text: [u8]) -> i32 needs { Unix } fails { std.sys.
     }
 }
 
+/// An empty file in memory, for output that the shell itself will read. A pipe would not do: while
+/// reading it, the shell could not notice that the program was stopped.
+pub fn Held.scratch(mut h: Held) -> i32 needs { Unix } fails { std.sys.IoError } {
+    try { h.keep(Unix.memfd_create(c"bsh", MFD_CLOEXEC)?)? } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "output"),
+    }
+}
+
+/// Everything in the file `fd`.
+pub fn read_back(fd: i32) -> std.bytes.Bytes needs { Unix } fails { std.sys.IoError } {
+    try {
+        let _ = Unix.lseek(fd, 0, SEEK_SET)?
+        let out = std.bytes.Bytes.new()
+        let buf = Vec.filled<u8>(65536, 0)
+        while true {
+            let n = Unix.read(fd, mut buf)?.to_u64()
+            if n == 0 { break }
+            out.push_bytes(buf.view_of()[0..n])
+        }
+        out
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "output") }
+}
+
 priv fn write_all(fd: i32, text: [u8]) needs { Unix } fails { std.os.Errno } {
     let done: u64 = 0
     while done < text.len() {

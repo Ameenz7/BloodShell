@@ -57,12 +57,24 @@ pub fn Terminal.wait(t: Terminal, ms: i32) -> Wake needs { Unix } fails { std.sy
     } catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
 }
 
-/// Reads one byte, or none at the end of input. Reading more would take what was typed ahead for
-/// the next program.
-pub fn read_key_byte() -> Option<u8> needs { Unix } fails { std.sys.IoError } {
-    let buf: Vec<u8> = [0]
-    let n = Unix.read(0, mut buf) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
-    if n == 0 { .None } else { .Some(buf[0]) }
+@derive(Copy)
+pub enum Typed { Byte { byte: u8 }, Nothing, End }
+
+/// Reads one byte without waiting. There may be none even after `wait` promised input: Ctrl-C
+/// discards what was typed, and a read that then waited would keep the shell from seeing it.
+/// Reading more than one would take what was typed ahead for the next program.
+pub fn read_key_byte() -> Typed needs { Unix } fails { std.sys.IoError } {
+    try {
+        let flags = Unix.fcntl(0, std.os.F_GETFL, 0)?
+        let _ = Unix.fcntl(0, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
+        // Programs share this setting and would trip over it.
+        defer { let _ = Unix.fcntl(0, std.os.F_SETFL, flags) ?? 0 }
+        let buf: Vec<u8> = [0]
+        match try Unix.read(0, mut buf) {
+            .Ok(n) => if n == 0 { .End } else { .Byte { byte: buf[0] } },
+            .Err(e) => if e.code == std.os.EAGAIN || e.code == std.os.EINTR { .Nothing } else { fail e },
+        }
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
 }
 
 /// Adds `text` to a file only this user can read, creating it if needed.

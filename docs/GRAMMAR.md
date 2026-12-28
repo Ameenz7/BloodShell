@@ -4,23 +4,57 @@ Parts marked **(later)** are reserved: the parser rejects them with a clear erro
 
 ## Code or command?
 
-At the start of a command:
+At the start of a statement:
 
-1. An unquoted `let`, `fn`, `if`, `for`, `while` or `return` starts code **(later)**.
-2. A name directly followed by `(` is a call: `deploy(app)` **(later)**.
+1. An unquoted `let`, `set`, `fn`, `if`, `for`, `while`, `return`, `break` or `continue` starts code.
+2. A name directly followed by `(` is a call: `deploy(app)`.
 3. Anything else is a command: `git status`. Quote a word to force this: `"if" x`.
 
-After a `|`, `where` reads its arguments as an expression, so `>` compares **(later)**. Everywhere
-else `>` redirects. As the first command, `where` is an ordinary program (Windows has one).
+After a `|`, `where` will read its arguments as an expression, so `>` compares **(later)**. Everywhere
+else in a command `>` redirects. As the first command, `where` is an ordinary program (Windows has one).
 
-A name that is both native and a program, such as `sort`, means the native command only when its
-input is structured. The parser doesn't decide this; the runtime does.
+A name that is both native and a program, such as `sort`, will mean the native command only when its
+input is structured **(later)**. The parser doesn't decide this; the runtime does.
+
+## Statements
+
+```text
+script    = { statement ( ";" | newline ) }
+statement = chain | "let" name "=" expr | "set" name "=" expr
+          | "if" expr block { "else" "if" expr block } [ "else" block ]
+          | "for" name "in" expr block | "while" expr block | "break" | "continue"
+          | "fn" name "(" [ name { "," name } ] ")" block | "return" [ expr ]
+block     = "{" script "}"
+chain     = step { ( "&&" | "||" ) step }
+step      = pipeline | call
+call      = name "(" [ expr { "," expr } ] ")"
+```
+
+- In a block, a word that is only an unquoted `}` ends the block, also after a command: `{ echo hi }`.
+  After `try` in a condition, a lone `{` begins the block. Elsewhere both are ordinary.
+- `fn` stands only outside blocks. `return` stands only in a function, `break` and `continue` in a loop.
+- `else` follows its `}` on the same line.
+
+What scripts mean, and what happens when something fails, is in [SCRIPTING](SCRIPTING.md).
+
+## Expressions
+
+```text
+expr    = expr operator expr | "not" expr | "-" operand | operand
+operand = number | "true" | "false" | "'text'" | "\"text\"" | name | call | "$(" script ")"
+        | "[" [ expr { "," expr } ] "]" | "(" expr ")" | operand "[" expr "]" | "try" step
+```
+
+From loosest to tightest: `or`; `and`; `not`; `== != < <= > >=`; `+ -`; `* / %`. Comparisons do not chain.
+
+- Text must be quoted. A bare name is a variable, and `$name` outside quotes is an error.
+- `try` takes one pipeline or call, up to the end of the line, a `;`, a `)`, or the `{` of a condition's block.
+- A line can break after `=`, an operator or a comma, and inside `[ ]` and the brackets of a call.
+- Numbers are whole and have 64 bits. A result that does not fit is an error.
 
 ## Commands
 
 ```text
-script    = { statement ( ";" | "&" | newline ) }
-statement = pipeline { ( "&&" | "||" ) pipeline }
 pipeline  = command { "|" command }
 command   = { NAME=word } word { word | redirect }
 redirect  = [digit] ( "<" | ">" | ">>" ) word
@@ -47,7 +81,8 @@ redirect  = [digit] ( "<" | ">" | ">>" ) word
 | `$?` | the last exit status |
 | `$(script)` | that script's output |
 
-A variable is always one argument, and using one that is not set is an error. It is never split at spaces, unlike in Bash.
+A variable is one argument, or one for each item if it is a list. It is never split at spaces, unlike in
+Bash. Using one that is not set is an error.
 `{` and `}` are ordinary characters in a command's arguments, so `find . -exec rm {} +` works.
 The parser records which text was quoted, so `*` and `~` can be expanded later only where unquoted.
 
@@ -57,5 +92,5 @@ after `=` in `export`, is the home directory. Neither happens in the text of a v
 
 ## Not supported
 
-These are errors, not silent differences: backticks (use `$(...)`), `$((...))`, `${name:-x}`, `$1` and
+These are errors, not silent differences: `&` in the background **(later)**, backticks (use `$(...)`), `$((...))`, `${name:-x}`, `$1` and
 `$@`, `<<`, `<<<`, `<(...)`, `>|`, `( ... )` subshells, `!` before a command, and file descriptors above 9.

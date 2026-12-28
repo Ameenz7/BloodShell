@@ -1,0 +1,90 @@
+/// The values of code.
+namespace runtime
+
+pub enum Value {
+    /// Any bytes, since file names and program output need not be UTF-8.
+    Text { bytes: std.bytes.Bytes }
+    Number { value: i64 }
+    Bool { value: bool }
+    List { items: Vec<Value> }
+}
+
+fn to_text(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(s)) }
+
+fn Value.kind(v: Value) -> str {
+    match v { .Text { .. } => "text", .Number { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list" }
+}
+
+/// The value as part of a command or of text. A list has no such form.
+fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
+    match v {
+        .Text { bytes } => .Some(bytes.clone()),
+        .Number { value } => .Some(to_text("$value")),
+        .Bool { value } => .Some(to_text("$value")),
+        .List { .. } => .None,
+    }
+}
+
+/// Whether two values are equal. Those of different kinds are not.
+fn same(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Text { bytes: x }, .Text { bytes: y }) => x.view_of() == y.view_of(),
+        (.Number { value: x }, .Number { value: y }) => x == y,
+        (.Bool { value: x }, .Bool { value: y }) => x == y,
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Applies any operator but `and` and `or`. Fails with a message.
+fn apply(op: frontend.Operator, a: Value, b: Value) -> Value fails { ExpandError } {
+    match op {
+        .Equal | .NotEqual => {
+            // Text from outside, such as an argument, is never silently unequal to a number.
+            if a.kind() != b.kind() { fail ExpandError { message: "cannot compare ${a.kind()} with ${b.kind()}${hint(a, b)}" } }
+            return .Bool { value: same(a, b) == (op == .Equal) }
+        }
+        .Add => match (a, b) {
+            (.Text { bytes: x }, .Text { bytes: y }) => {
+                let out = x.clone()
+                out.push_bytes(y.view_of())
+                return .Text { bytes: out }
+            }
+            (.List { items: x }, .List { items: y }) => {
+                let out = x.clone()
+                for v in y { out.push(v.clone()) }
+                return .List { items: out }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    let (x, y) = match (a, b) {
+        (.Number { value: x }, .Number { value: y }) => (x, y),
+        _ => fail ExpandError { message: "`${op.symbol()}` needs two numbers, not ${a.kind()} and ${b.kind()}${hint(a, b)}" },
+    }
+    if y == 0 && (op == .Divide || op == .Remainder) { fail ExpandError { message: "division by zero" } }
+    let out: Option<i64> = match op {
+        .Less => return .Bool { value: x < y },
+        .LessEqual => return .Bool { value: x <= y },
+        .More => return .Bool { value: x > y },
+        .MoreEqual => return .Bool { value: x >= y },
+        .Add => (try x.checked_add(y)).ok(),
+        .Subtract => (try x.checked_sub(y)).ok(),
+        .Multiply => (try x.checked_mul(y)).ok(),
+        .Divide => { let r: Option<i64> = try x.checked_div(y); r }
+        _ => { let r: Option<i64> = try x.checked_rem(y); r }
+    }
+    let .Some(value) = out else { fail ExpandError { message: "the result of `${op.symbol()}` is too large" } }
+    .Number { value }
+}
+
+fn hint(a: Value, b: Value) -> str {
+    if (a is .Text { .. } && b is .Number { .. }) || (a is .Number { .. } && b is .Text { .. }) {
+        "; `number(...)` turns text into a number"
+    } else { "" }
+}

@@ -1,0 +1,390 @@
+/// Reads code: what follows `let`, `if` and so on, and the arguments of a function. It has its own
+/// tokens, because `>` compares here and text must be quoted. The parser decides which of the two
+/// lexers reads next, so neither has to guess.
+namespace frontend
+
+enum CodeToken {
+    Name { name: str }
+    Number { value: i64 }
+    Text { word: Word }
+    Output { word: Word }
+    /// Punctuation. Pairs have a letter: `==` is `e`, `!=` is `n`, `<=` is `l` and `>=` is `g`.
+    Sign { sign: u8 }
+    Newline
+    End
+}
+
+/// Words that cannot name a variable or function.
+pub fn is_reserved(name: str) -> bool {
+    match name {
+        "let" => true, "set" => true, "fn" => true, "if" => true, "else" => true, "for" => true, "in" => true,
+        "while" => true, "return" => true, "break" => true, "continue" => true, "try" => true, "and" => true,
+        "or" => true, "not" => true, "true" => true, "false" => true,
+        _ => false,
+    }
+}
+
+/// Functions of the language itself.
+pub fn is_native(name: str) -> bool {
+    match name {
+        "contains" => true, "ends_with" => true, "files" => true, "len" => true, "lines" => true,
+        "number" => true, "starts_with" => true,
+        _ => false,
+    }
+}
+
+/// Reads the next token of code and moves past it. `start` receives the offset it began at.
+fn next_code(src: [u8], mut cur: Cursor, mut start: u64) -> CodeToken fails { ParseError } {
+    skip_blank(src, mut cur)
+    let i = cur.pos
+    start = i
+    if i >= src.len() { return .End }
+    let breaks = newline_len(src, i)
+    if breaks > 0 { cur.pos += breaks; return .Newline }
+    let c = src[i]
+    let d = peek(src, i + 1)
+    if is_name_start(c) {
+        cur.pos = name_end(src, i)
+        return .Name { name: name_text(src, i, cur.pos) }
+    }
+    if is_digit(c) {
+        while is_digit(peek(src, cur.pos)) { cur.pos += 1 }
+        if peek(src, cur.pos) == '.' && is_digit(peek(src, cur.pos + 1)) {
+            fail .Syntax { at: i, message: "only whole numbers are supported" }
+        }
+        if is_name_byte(peek(src, cur.pos)) { fail .Syntax { at: i, message: "a name cannot start with a digit; put text in quotes" } }
+        let value: Option<i64> = try std.num.parse_i64(name_text(src, i, cur.pos))
+        return match value {
+            .Some(value) => .Number { value },
+            .None => fail .Syntax { at: i, message: "this number is too large" },
+        }
+    }
+    let parts: Vec<Part> = []
+    if c == '\'' {
+        parts.push(read_single(src, mut cur)?)
+        return .Text { word: Word { parts, at: i } }
+    }
+    if c == '"' {
+        read_double(src, mut cur, mut parts)?
+        return .Text { word: Word { parts, at: i } }
+    }
+    if c == '$' {
+        if d != '(' { fail .Syntax { at: i, message: "in code a variable is written without `$$`" } }
+        let text: Vec<u8> = []
+        read_dollar(src, mut cur, mut parts, mut text, true)?
+        return .Output { word: Word { parts, at: i } }
+    }
+    if d == '=' {
+        let sign: u8 = match c { '=' => 'e', '!' => 'n', '<' => 'l', '>' => 'g', _ => 0 }
+        if sign != 0 { cur.pos += 2; return .Sign { sign } }
+    }
+    let known = std.bytes.of_str("=<>+-*/%()[]{},;")
+    if std.bytes.find_byte(known, 0, known.len(), c) < known.len() { cur.pos += 1; return .Sign { sign: c } }
+    if c == '&' && d == '&' { fail .Syntax { at: i, message: "in code, write `and` instead of `&&`" } }
+    if c == '|' && d == '|' { fail .Syntax { at: i, message: "in code, write `or` instead of `||`" } }
+    if c == '!' { fail .Syntax { at: i, message: "in code, write `not` instead of `!`" } }
+    fail .Syntax { at: i, message: "this has no meaning in code; put text in quotes" }
+}
+
+/// Reads the next token as code.
+fn Parser.next(mut p: Parser, src: [u8]) fails { ParseError } { p.code = next_code(src, mut p.cur, mut p.at)? }
+
+/// Reads the current token of code again as a command, or the other way round.
+fn Parser.as_command(mut p: Parser, src: [u8]) fails { ParseError } { p.cur.pos = p.at; p.advance(src)? }
+
+fn Parser.as_code(mut p: Parser, src: [u8]) fails { ParseError } { p.cur.pos = p.at; p.next(src)? }
+
+fn Parser.on(p: Parser, sign: u8) -> bool { match p.code { .Sign { sign: s } => s == sign, _ => false } }
+
+fn Parser.on_name(p: Parser, name: str) -> bool { match p.code { .Name { name: n } => n == name, _ => false } }
+
+fn Parser.expected(p: Parser, wanted: str) fails { ParseError } {
+    if p.code is .End { fail .Incomplete { at: p.at, wanted: wanted.clone() } }
+    fail .Syntax { at: p.at, message: "expected $wanted" }
+}
+
+fn Parser.skip_breaks(mut p: Parser, src: [u8]) fails { ParseError } { while p.code is .Newline { p.next(src)? } }
+
+/// Goes one level deeper, so that hostile input cannot exhaust the stack.
+fn Parser.deeper(mut p: Parser) fails { ParseError } {
+    if p.cur.depth >= MAX_DEPTH { fail .Syntax { at: p.at, message: "code is nested too deeply" } }
+    p.cur.depth += 1
+}
+
+/// Takes a new name for a variable or function.
+fn Parser.new_name(mut p: Parser, src: [u8], wanted: str) -> str fails { ParseError } {
+    let name = match p.code { .Name { name } => name.clone(), _ => "" }
+    if name.is_empty() { p.expected(wanted)? }
+    if is_reserved(name) { fail .Syntax { at: p.at, message: "`$name` is a word of the language and cannot be a name" } }
+    p.next(src)?
+    name
+}
+
+/// The most operators in one expression. Evaluating them nests.
+const MAX_OPERATORS: u64 = 200
+
+fn operator(code: CodeToken) -> Option<(Operator, u8)> {
+    match code {
+        .Name { name } => match name { "or" => .Some((.Or, 0)), "and" => .Some((.And, 1)), _ => .None },
+        .Sign { sign } => match sign {
+            'e' => .Some((.Equal, 2)), 'n' => .Some((.NotEqual, 2)),
+            '<' => .Some((.Less, 2)), 'l' => .Some((.LessEqual, 2)),
+            '>' => .Some((.More, 2)), 'g' => .Some((.MoreEqual, 2)),
+            '+' => .Some((.Add, 3)), '-' => .Some((.Subtract, 3)),
+            '*' => .Some((.Multiply, 4)), '/' => .Some((.Divide, 4)), '%' => .Some((.Remainder, 4)),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// Reads an expression, of operators that bind at least as tightly as `level`.
+fn Parser.expr(mut p: Parser, src: [u8], level: u8) -> Expr fails { ParseError } {
+    p.deeper()?
+    let at = p.at
+    let left: Expr = .Bool { value: false }
+    if p.on_name("not") {
+        if level > 2 { fail .Syntax { at, message: "put brackets around `not ...` here" } }
+        p.next(src)?
+        left = .Not { of: [p.expr(src, 2)?], at }
+    } else {
+        left = p.operand(src)?
+    }
+    let count: u64 = 0
+    while operator(p.code) is .Some((op, binds)) {
+        if binds < level { break }
+        let sign_at = p.at
+        count += 1
+        if count > MAX_OPERATORS { fail .Syntax { at: sign_at, message: "this expression is too long" } }
+        p.next(src)?
+        p.skip_breaks(src)?
+        let right = p.expr(src, binds + 1)?
+        left = .Binary { op, sides: [left, right], at: sign_at }
+        if binds == 2 && operator(p.code) is .Some((_, 2)) {
+            fail .Syntax { at: p.at, message: "join comparisons with `and`" }
+        }
+    }
+    if p.on('=') { fail .Syntax { at: p.at, message: "use `==` to compare" } }
+    p.cur.depth -= 1
+    left
+}
+
+fn Parser.operand(mut p: Parser, src: [u8]) -> Expr fails { ParseError } {
+    let at = p.at
+    let out: Expr = .Bool { value: false }
+    match std.mem.replace(mut p.code, .End) {
+        .Number { value } => out = .Number { value },
+        .Text { word } => out = .Text { word },
+        .Output { word } => out = .Output { word },
+        .Name { name } => {
+            if name == "try" { return p.try_step(src)? }
+            if name == "true" || name == "false" { out = .Bool { value: name == "true" } }
+            else if is_reserved(name) { fail .Syntax { at, message: "expected a value, not `$name`" } }
+            else if peek(src, p.cur.pos) == '(' { out = .Call { call: p.call(src, name, at)? } }
+            else { out = .Name { name, at } }
+        }
+        .Sign { sign } => match sign {
+            '-' => {
+                p.next(src)?
+                p.deeper()?
+                let of = p.operand(src)?
+                p.cur.depth -= 1
+                return .Negative { of: [of], at }
+            }
+            '(' => {
+                p.next(src)?
+                p.skip_breaks(src)?
+                out = p.expr(src, 0)?
+                p.skip_breaks(src)?
+                if !p.on(')') { p.expected("a closing `)`")? }
+            }
+            '[' => out = .List { items: p.items(src, ']')? },
+            other => { p.code = .Sign { sign: other }; p.expected("a value")? }
+        },
+        .Newline => { p.code = .Newline; p.expected("a value")? }
+        .End => p.expected("a value")?,
+    }
+    p.next(src)?
+    let count: u64 = 0
+    while p.on('[') {
+        let open = p.at
+        count += 1
+        if count > MAX_OPERATORS { fail .Syntax { at: open, message: "this expression is too long" } }
+        p.next(src)?
+        let index = p.expr(src, 0)?
+        if !p.on(']') { p.expected("a closing `]`")? }
+        out = .Index { sides: [out, index], at: open }
+        p.next(src)?
+    }
+    out
+}
+
+/// Reads values separated by commas, from the opening bracket to `close`, which stays current.
+fn Parser.items(mut p: Parser, src: [u8], close: u8) -> Vec<Expr> fails { ParseError } {
+    let out: Vec<Expr> = []
+    p.next(src)?
+    p.skip_breaks(src)?
+    while !p.on(close) {
+        out.push(p.expr(src, 0)?)
+        p.skip_breaks(src)?
+        if p.on(',') { p.next(src)?; p.skip_breaks(src)? }
+        else if !p.on(close) { p.expected(if close == ')' { "`,` or `)`" } else { "`,` or `]`" })? }
+    }
+    out
+}
+
+/// Reads the arguments of a call. The lexer stands at the `(`, and afterwards the `)` is current.
+fn Parser.call(mut p: Parser, src: [u8], name: str, at: u64) -> Call fails { ParseError } {
+    p.next(src)?
+    Call { name: name.clone(), args: p.items(src, ')')?, at }
+}
+
+/// Reads what follows `try`, which is a command up to the end of the line or the `{` of a block.
+fn Parser.try_step(mut p: Parser, src: [u8]) -> Expr fails { ParseError } {
+    p.advance(src)?
+    let step = p.step(src)?
+    if p.tok is .And | .Or {
+        fail .Syntax { at: p.at, message: "`try` takes one command; join two with `(try a) and (try b)`" }
+    }
+    p.as_code(src)?
+    .Try { steps: [step] }
+}
+
+/// The keyword that `tok` is, if it starts code at the start of a statement.
+fn keyword(tok: Token) -> str {
+    match tok {
+        .Word { word } => {
+            let text = std.text.from_utf8_lossy(plain(word) ?? [])
+            match text {
+                "let" => text, "set" => text, "fn" => text, "if" => text, "for" => text, "while" => text,
+                "return" => text, "break" => text, "continue" => text, "else" => text, "}" => text, "{" => text,
+                _ => "",
+            }
+        }
+        _ => "",
+    }
+}
+
+/// Reads a statement of code whose `keyword` is the current token.
+fn Parser.code_statement(mut p: Parser, src: [u8], word: str) -> Statement fails { ParseError } {
+    let at = p.at
+    match word {
+        "let" | "set" => {
+            p.next(src)?
+            let name_at = p.at
+            let name = p.new_name(src, "a variable's name")?
+            if !p.on('=') { p.expected("`=`")? }
+            p.next(src)?
+            p.skip_breaks(src)?
+            let value = p.expr(src, 0)?
+            p.as_command(src)?
+            if word == "let" { .Let { name, value, at: name_at } } else { .Set { name, value, at: name_at } }
+        }
+        "fn" => p.function(src, at)?,
+        "if" => p.if_statement(src)?,
+        "for" => {
+            p.next(src)?
+            let name_at = p.at
+            let name = p.new_name(src, "a variable's name")?
+            if !p.on_name("in") { p.expected("`in`")? }
+            p.next(src)?
+            let items = p.condition(src)?
+            .For { name, items, body: p.loop_body(src)?, at: name_at }
+        }
+        "while" => {
+            p.next(src)?
+            let condition_at = p.at
+            let condition = p.condition(src)?
+            .While { condition, at: condition_at, body: p.loop_body(src)? }
+        }
+        "return" => {
+            if !p.in_function { fail .Syntax { at, message: "`return` belongs in a function; use `exit` to leave a script" } }
+            p.next(src)?
+            let value: Option<Expr> = .None
+            if !(p.code is .Newline | .End) && !p.on(';') && !p.on('}') { value = .Some(p.expr(src, 0)?) }
+            p.as_command(src)?
+            .Return { value }
+        }
+        "break" | "continue" => {
+            if !p.in_loop { fail .Syntax { at, message: "`$word` belongs in a loop" } }
+            p.advance(src)?
+            if word == "break" { .Break } else { .Continue }
+        }
+        "else" => fail .Syntax { at, message: "`else` must follow the `}` of an `if`, on the same line" },
+        _ => fail .Syntax { at, message: "unexpected `$word`; quote it to use it as a command" },
+    }
+}
+
+/// Reads an expression that a block follows. A `{` ends a command in it.
+fn Parser.condition(mut p: Parser, src: [u8]) -> Expr fails { ParseError } {
+    let before = p.before_block
+    p.before_block = true
+    let out = p.expr(src, 0)?
+    p.before_block = before
+    out
+}
+
+fn Parser.if_statement(mut p: Parser, src: [u8]) -> Statement fails { ParseError } {
+    let branches: Vec<Branch> = []
+    loop {
+        p.next(src)?
+        let at = p.at
+        let condition = p.condition(src)?
+        branches.push(Branch { condition, at, body: p.block(src)? })
+        if keyword(p.tok) != "else" { return .If { branches, otherwise: [] } }
+        p.next(src)?
+        if !p.on_name("if") { break }
+    }
+    .If { branches, otherwise: p.block(src)? }
+}
+
+fn Parser.function(mut p: Parser, src: [u8], at: u64) -> Statement fails { ParseError } {
+    if p.blocks > 0 || p.in_function { fail .Syntax { at, message: "a function cannot be made inside a block" } }
+    p.next(src)?
+    let name_at = p.at
+    let name = p.new_name(src, "a function's name")?
+    if is_native(name) { fail .Syntax { at: name_at, message: "`$name` is a function of the language" } }
+    if !p.on('(') { p.expected("`(`")? }
+    p.next(src)?
+    let params: Vec<str> = []
+    while !p.on(')') {
+        let param_at = p.at
+        let param = p.new_name(src, "a parameter's name or `)`")?
+        if params.contains(param) { fail .Syntax { at: param_at, message: "there is already a parameter `$param`" } }
+        params.push(param)
+        if p.on(',') { p.next(src)? } else if !p.on(')') { p.expected("`,` or `)`")? }
+    }
+    p.next(src)?
+    p.in_function = true
+    let body = p.block(src)?
+    p.in_function = false
+    .Function { name, params, body }
+}
+
+fn Parser.loop_body(mut p: Parser, src: [u8]) -> Vec<Statement> fails { ParseError } {
+    let before = p.in_loop
+    p.in_loop = true
+    let out = p.block(src)?
+    p.in_loop = before
+    out
+}
+
+/// Reads `{ ... }`, whose `{` is the current token of code. Then the token after it is current, as
+/// a command.
+fn Parser.block(mut p: Parser, src: [u8]) -> Vec<Statement> fails { ParseError } {
+    if !p.on('{') { p.expected("`{`")? }
+    let open = p.at
+    p.deeper()?
+    p.blocks += 1
+    let before = p.before_block
+    p.before_block = false
+    p.advance(src)?
+    let out = p.script(src)?
+    if p.tok is .End { fail .Incomplete { at: open, wanted: "a closing `}`" } }
+    if keyword(p.tok) != "}" { p.unexpected()? }
+    p.before_block = before
+    p.blocks -= 1
+    p.cur.depth -= 1
+    p.advance(src)?
+    out.statements
+}

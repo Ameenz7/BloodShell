@@ -3,7 +3,7 @@
 namespace frontend
 
 @derive(Copy, Eq, std.Show)
-pub enum MarkKind { Command, Quoted, Variable, Operator, Comment, Error }
+pub enum MarkKind { Command, Keyword, Quoted, Variable, Operator, Comment, Error }
 
 /// A stretch of source to be coloured. Plain arguments are not marked.
 @derive(Copy, Eq, std.Show)
@@ -11,43 +11,126 @@ pub struct Mark { pub from: u64, pub to: u64, pub kind: MarkKind }
 
 /// The marks of `src`, in order and not overlapping. Text after an error is marked as one.
 pub fn marks(src: [u8]) -> Vec<Mark> {
-    let out: Vec<Mark> = []
-    let cur = Cursor {}
-    let command = true
-    let target = false
-    while true {
-        let before = cur.pos
-        let at: u64 = 0
-        match try next_token(src, mut cur, mut at) {
-            .Err(e) => {
-                match e {
-                    .Incomplete { at: from, .. } => mark_word(src, from, src.len(), mut out),
-                    .Syntax { at: from, .. } => out.push(Mark { from, to: src.len(), kind: .Error }),
-                }
-                break
+    let w = Walk {}
+    match try w.run(src) {
+        .Err(.Incomplete { at, .. }) => mark_word(src, at, src.len(), mut w.marks),
+        .Err(.Syntax { at, .. }) => w.marks.push(Mark { from: at, to: src.len(), kind: .Error }),
+        .Ok(_) => {}
+    }
+    w.marks
+}
+
+/// Goes through source the way the parser does, but accepts anything that has tokens.
+struct Walk {
+    cur: Cursor = Cursor {}
+    marks: Vec<Mark> = []
+    /// The word that touches the end, once the end is reached.
+    last: Option<LastWord> = .None
+    code: bool = false
+    /// Whether the next word names a command, and whether it is the file of a redirect.
+    command: bool = true
+    target: bool = false
+    blocks: u64 = 0
+    before_block: bool = false
+    /// Open brackets in code, and whether only a call's arguments are code.
+    brackets: u64 = 0
+    call: bool = false
+}
+
+fn Walk.mark(mut w: Walk, from: u64, kind: MarkKind) { w.marks.push(Mark { from, to: w.cur.pos, kind }) }
+
+fn Walk.new_statement(mut w: Walk) { w.code = false; w.command = true; w.target = false; w.brackets = 0; w.call = false }
+
+fn Walk.open_block(mut w: Walk) { w.new_statement(); w.blocks += 1; w.before_block = false }
+
+fn Walk.run(mut w: Walk, src: [u8]) fails { ParseError } {
+    let more = true
+    while more { more = if w.code { w.code_token(src)? } else { w.command_token(src)? } }
+}
+
+fn Walk.comment(mut w: Walk, src: [u8], from: u64, to: u64) -> bool {
+    let hash = std.bytes.find_byte(src, from, to, '#')
+    if hash < to { w.marks.push(Mark { from: hash, to, kind: .Comment }) }
+    hash < to
+}
+
+/// Marks one token of code; false at the end.
+fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
+    let before = w.cur.pos
+    let at: u64 = 0
+    let tok = next_code(src, mut w.cur, mut at)?
+    let _ = w.comment(src, before, at)
+    match tok {
+        .End => return false,
+        .Newline => if w.brackets == 0 { w.new_statement() },
+        .Number { .. } => {}
+        .Text { .. } | .Output { .. } => mark_word(src, at, w.cur.pos, mut w.marks),
+        .Name { name } => {
+            w.mark(at, if is_reserved(name) || peek(src, w.cur.pos) == '(' { .Keyword } else { .Variable })
+            if name == "try" { w.code = false; w.command = true; w.target = false }
+        }
+        .Sign { sign } => match sign {
+            '(' | '[' => w.brackets += 1,
+            ')' | ']' => {
+                if w.brackets > 0 { w.brackets -= 1 }
+                if w.brackets == 0 && w.call { w.code = false; w.call = false; w.command = false }
             }
-            .Ok(tok) => {
-                let hash = std.bytes.find_byte(src, before, at, '#')
-                if hash < at { out.push(Mark { from: hash, to: at, kind: .Comment }) }
-                match tok {
-                    .End => break,
-                    .Newline => { command = true; target = false }
-                    .Word { word } => {
-                        if command && !target && assignment(word) is .None {
-                            out.push(Mark { from: at, to: cur.pos, kind: .Command })
-                            command = false
-                        } else {
-                            mark_word(src, at, cur.pos, mut out)
-                        }
-                        target = false
-                    }
-                    .Redirect { .. } => { out.push(Mark { from: at, to: cur.pos, kind: .Operator }); target = true }
-                    _ => { out.push(Mark { from: at, to: cur.pos, kind: .Operator }); command = true; target = false }
+            '{' => w.open_block(),
+            '}' => { w.cur.pos = at; w.new_statement() }
+            ';' => w.new_statement(),
+            _ => {}
+        },
+    }
+    true
+}
+
+/// Marks one token of a command; false at the end.
+fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
+    let before = w.cur.pos
+    let at: u64 = 0
+    let tok = next_token(src, mut w.cur, mut at)?
+    let comment = w.comment(src, before, at)
+    let names_command = w.command && !w.target
+    match tok {
+        .End => {
+            if !comment { w.last = .Some(LastWord { word: Word { parts: [], at }, quote: 0, command: names_command }) }
+            return false
+        }
+        .Newline => w.new_statement(),
+        .Word { word } => {
+            let special = keyword(.Word { word: word.clone() })
+            if special == "}" && w.blocks > 0 {
+                w.mark(at, .Operator)
+                w.blocks -= 1
+                w.new_statement()
+            } else if special == "{" && w.before_block {
+                w.mark(at, .Operator)
+                w.open_block()
+            } else if names_command && !special.is_empty() && special != "{" && special != "}" {
+                w.mark(at, .Keyword)
+                w.code = special != "break" && special != "continue"
+                w.command = false
+                w.before_block = special != "let" && special != "set" && special != "return"
+            } else if names_command && is_name(word) && peek(src, w.cur.pos) == '(' {
+                w.mark(at, .Keyword)
+                w.code = true
+                w.call = w.brackets == 0
+            } else {
+                if names_command && assignment(word) is .None {
+                    w.mark(at, .Command)
+                    w.command = false
+                } else {
+                    mark_word(src, at, w.cur.pos, mut w.marks)
                 }
+                w.target = false
+                if w.cur.pos == src.len() { w.last = .Some(LastWord { word, quote: 0, command: names_command }); return false }
             }
         }
+        .Redirect { .. } => { w.mark(at, .Operator); w.target = true }
+        .Close if w.brackets > 0 => { w.brackets -= 1; w.code = true }
+        _ => { w.mark(at, .Operator); w.command = true; w.target = false }
     }
-    out
+    true
 }
 
 /// Marks the quotes and variables of the word in `from..to`, which may be unfinished.
@@ -96,10 +179,11 @@ pub struct LastWord {
 }
 
 /// The word being typed at the end of `src`. None where there is no word, as in a comment, or
-/// where the source before it is wrong.
+/// where the source before it is wrong, or in code.
 pub fn last_word(src: [u8]) -> Option<LastWord> {
-    match try find_last(src, 0) {
-        .Ok(found) => found,
+    let w = Walk {}
+    match try w.run(src) {
+        .Ok(_) => w.last,
         .Err(e) => {
             // Inside quotes the word can only be read once they are closed.
             let quote = peek(src, e.at())
@@ -107,31 +191,10 @@ pub fn last_word(src: [u8]) -> Option<LastWord> {
             let closed = std.bytes.Bytes.new()
             closed.push_bytes(src)
             closed.push_byte(quote)
-            (try find_last(closed.view_of(), quote)).ok() ?? .None
+            let again = Walk {}
+            if (try again.run(closed.view_of())) is .Err(_) { return .None }
+            let .Some(last) = again.last else { return .None }
+            .Some(LastWord { word: last.word, quote, command: last.command })
         }
     }
-}
-
-fn find_last(src: [u8], quote: u8) -> Option<LastWord> fails { ParseError } {
-    let cur = Cursor {}
-    let command = true
-    let target = false
-    while true {
-        let before = cur.pos
-        let at: u64 = 0
-        match next_token(src, mut cur, mut at)? {
-            .End => {
-                if std.bytes.find_byte(src, before, at, '#') < at { return .None }
-                return .Some(LastWord { word: Word { parts: [], at }, quote, command: command && !target })
-            }
-            .Word { word } => {
-                if cur.pos == src.len() { return .Some(LastWord { word, quote, command: command && !target }) }
-                if !target && assignment(word) is .None { command = false }
-                target = false
-            }
-            .Redirect { .. } => target = true,
-            _ => { command = true; target = false }
-        }
-    }
-    .None
 }

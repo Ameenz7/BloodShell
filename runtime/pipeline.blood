@@ -18,6 +18,8 @@ enum Stage {
     Done { status: u8, flow: Flow }
     /// Ctrl-C was pressed.
     Interrupted
+    /// A mistake in code, already reported.
+    Broken
 }
 
 /// Where a command's descriptors 0 to 9 lead, and what it has written to `NEXT`.
@@ -42,16 +44,16 @@ fn Wiring.complain(mut w: Wiring, text: str) needs { platform.Unix, std.sys.Stdi
 }
 
 /// Applies redirects from left to right.
-fn Wiring.redirect(mut w: Wiring, sh: Shell, redirects: Vec<frontend.Redirect>, mut held: platform.Held)
-    needs { std.sys.Fs, platform.Unix } fails { ExpandError, std.sys.IoError } {
+fn Wiring.redirect(mut w: Wiring, mut sh: Shell, redirects: Vec<frontend.Redirect>, mut held: platform.Held)
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { ExpandError, Cut, std.sys.IoError } {
     for r in redirects {
         match r {
-            .Read { fd, path } => w.fds[fd.to_u64()] = held.open(one_file(sh, path)?.view_of(), .Read)?,
+            .Read { fd, path } => w.fds[fd.to_u64()] = held.open(one_file(mut sh, path)?.view_of(), .Read)?,
             .Write { fd, path, append } => {
-                w.fds[fd.to_u64()] = held.open(one_file(sh, path)?.view_of(), if append { .Append } else { .Truncate })?
+                w.fds[fd.to_u64()] = held.open(one_file(mut sh, path)?.view_of(), if append { .Append } else { .Truncate })?
             }
             .WriteBoth { path, append } => {
-                let file = held.open(one_file(sh, path)?.view_of(), if append { .Append } else { .Truncate })?
+                let file = held.open(one_file(mut sh, path)?.view_of(), if append { .Append } else { .Truncate })?
                 w.fds[1] = file
                 w.fds[2] = file
             }
@@ -66,19 +68,21 @@ fn Wiring.redirect(mut w: Wiring, sh: Shell, redirects: Vec<frontend.Redirect>, 
 const CLOSED: i32 = -1
 
 /// The single file a redirect names.
-fn one_file(sh: Shell, w: frontend.Word) -> std.bytes.Bytes needs { std.sys.Fs } fails { ExpandError } {
+fn one_file(mut sh: Shell, w: frontend.Word) -> std.bytes.Bytes
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { ExpandError, Cut } {
     let files: Vec<std.bytes.Bytes> = []
-    expand(sh, w, false, mut files)?
+    expand(mut sh, w, false, mut files)?
     if files.len() != 1 { fail ExpandError { message: "a redirect needs one file, but this matches ${files.len()}" } }
     files[0].clone()
 }
 
-fn expand_words(sh: Shell, words: Vec<frontend.Word>) -> Vec<std.bytes.Bytes>
-    needs { std.sys.Fs } fails { ExpandError } {
+fn expand_words(mut sh: Shell, words: Vec<frontend.Word>) -> Vec<std.bytes.Bytes>
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { ExpandError, Cut } {
     let args: Vec<std.bytes.Bytes> = []
-    expand(sh, words[0], false, mut args)?
+    expand(mut sh, words[0], false, mut args)?
+    if args.len() == 0 { fail ExpandError { message: "the list that should name the command is empty" } }
     let exporting = shown(args[0]) == "export"
-    for i in 1..words.len() { expand(sh, words[i], exporting, mut args)? }
+    for i in 1..words.len() { expand(mut sh, words[i], exporting, mut args)? }
     args
 }
 
@@ -89,9 +93,21 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
     try {
         // Wildcards must not see files that the redirects create, but a problem with them is
         // reported afterwards, so that `2>file` catches it.
-        let expanded = try expand_words(sh, c.words)
-        w.redirect(sh, c.redirects, mut held)?
-        let args = expanded?
+        let problem: Option<ExpandError> = .None
+        let cut = false
+        let args = expand_words(mut sh, c.words) catch {
+            ExpandError { message } => { problem = .Some(ExpandError { message }); [] }
+            Cut { flow } => {
+                if flow == .Abandon { return .Interrupted }
+                if flow == .Broken { return .Broken }
+                cut = true
+                []
+            }
+        }
+        let failed = sh.status
+        w.redirect(mut sh, c.redirects, mut held)?
+        if problem is .Some(e) { fail e }
+        if cut { return .Done { status: failed, flow: .Continue } }
         let name = shown(args[0])
         if is_builtin(name) {
             if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before the built-in `$name` is not supported" } }
@@ -109,13 +125,18 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
             return .Done { status, flow }
         }
         let env = sh.env.clone()
-        for e in c.env { env = env.set_bytes(e.name, expand_value(sh, e.value)?)? }
+        for e in c.env { env = env.set_bytes(e.name, expand_value(mut sh, e.value)?)? }
         // The `PATH` that the program itself will see.
         let dirs = env.get_bytes("PATH") ?? std.bytes.Bytes.new()
         let path = platform.find_program(args[0].view_of(), dirs.view_of())?
         return .Program { program: platform.Program { path, argv: args, env, fds: w.fds } }
     } catch {
         ExpandError { message } => { w.complain(message); status = 1 }
+        Cut { flow } => {
+            if flow == .Abandon { return .Interrupted }
+            if flow == .Broken { return .Broken }
+            status = sh.status
+        }
         std.Malformed { .. } => { w.complain("a value contains a NUL byte"); status = 1 }
         std.sys.IoError { kind, path } => {
             if kind.is_interrupted() { return .Interrupted }
@@ -142,6 +163,10 @@ pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys
         if stage is .Interrupted {
             platform.Held.close(move held)
             return interrupted(mut sh)
+        }
+        if stage is .Broken {
+            platform.Held.close(move held)
+            return .Broken
         }
         if stage is .Done { flow: next, .. } { flow = next }
         stages.push(move stage)
@@ -204,7 +229,7 @@ fn start_all(mut job: platform.Job, mut stages: Vec<Stage>, mut wirings: Vec<Wir
                     if i < last { input = held.feed(w.to_next.view_of())? }
                     ends.push(.Some(.Code(status)))
                 }
-                .Interrupted => ends.push(.Some(.Code(130))),
+                .Interrupted | .Broken => ends.push(.Some(.Code(130))),
             }
         } catch {
             std.sys.IoError { kind, path } => {

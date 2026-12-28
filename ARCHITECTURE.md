@@ -65,6 +65,23 @@ ahead belongs to the program.
 **Colours and completion use the real lexer**, so they cannot disagree with the parser about quotes.
 Completion only adds text at the cursor and never rewrites what was typed.
 
+**Commands and code have a lexer each**, over the same source. The parser switches between them at fixed
+places, so `>` never has to be guessed. The editor's colours follow the same switches.
+
+**A failed command and a mistake in code are different.** `Flow.Stop` can be caught by `try` and `||`;
+`Flow.Broken` cannot, so error handling never hides a mistyped name. The copy of the shell that runs a
+`$(...)` reports it through a second file, as its status 2 could also come from a command.
+
+**`$(...)` runs in a forked copy of the shell** and writes to a file in memory. With a pipe the shell would be
+stuck reading while the command was stopped by Ctrl-Z. Colours and completion never run one.
+
+**Nesting is limited, not the number of calls.** The stack is used by every open block and expression, so
+those are counted. The parser limits how much a single function can add.
+
+**Values are copied, but not where it shows.** Blood has no shared references for this, so a list is copied when it
+is assigned or passed. `list[i]`, `len(list)` and `set list = list + [x]` work in place, and a function keeps copies
+of its body for later calls. Otherwise ordinary loops would take quadratic time.
+
 **Leaks are compile errors.** `Held` (open files) and `Job` (running programs) are `linear`: code that
 forgets to close or wait for them does not compile.
 
@@ -81,9 +98,4 @@ because `std` would search the one `bsh` was started with.
 ## Two languages
 
 Blood is what BloodShell is written in. BloodShell's own language is described in
-[docs/GRAMMAR.md](docs/GRAMMAR.md). Only its commands are parsed so far; its code is not.
-
-## Open questions
-
-- Does unquoted `$(...)` give one argument or one per line? Decide before M5.
-- The grammar of code: expressions, blocks, functions. Decide before M5.
+[docs/GRAMMAR.md](docs/GRAMMAR.md) and [docs/SCRIPTING.md](docs/SCRIPTING.md).

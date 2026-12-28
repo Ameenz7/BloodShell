@@ -30,6 +30,31 @@ test "scripts run real programs" {
 }
 
 @tag("integration")
+test "scripting" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cases = [
+            // Built-ins and functions inside `$(...)`, which changes nothing outside.
+            ("let x = 1; let y = $$(set x = 2; cd /; pwd; echo $$x); echo $$y; echo $$x", "/\n2\n1\n0"),
+            ("fn f(a) { echo \"<$$a>\" }; let o = $$(f('b c')); echo $$o", "<b c>\n0"),
+            ("let a = $$(exit 5); echo no", "bsh: -c:1:9: stopped, because this failed with status 5\n5"),
+            ("touch 'a b.txt' c.txt; for f in files('*.txt') { mv $$f \"$$f.old\" }; ls", "a b.txt.old\nc.txt.old\n0"),
+            ("echo TODO > n; if try grep -q TODO n { echo left }; let r = try grep -q NOPE n; echo $$r", "left\nfalse\n0"),
+        ]
+        for c in cases {
+            let got = script("cd ${dir.path()}\n${c.0}")?.replace("-c:2:", "-c:1:")
+            std.test.assert_eq(c.0, got, c.1)
+        }
+        let file = "${dir.path()}/args.bsh"
+        std.sys.Fs.write(file, b"echo $args\nlet n = len(args)\necho $n\nif n > 0 { exec_first(args[0]) }\nfn exec_first(a) { echo \"first: $a\" }\n")?
+        let cmd = std.sys.command(bin())
+        for a in [file, "a b", "-c"] { std.sys.arg(mut cmd, a) }
+        std.test.assert_eq("arguments", std.sys.Process.run_status(cmd)?.stdout, "a b -c\n2\nfirst: a b\n")
+    }
+}
+
+@tag("integration")
 test "pipelines and redirects" {
     provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
         let dir = std.r#test.TempDir.with_prefix("bsh")?
@@ -152,6 +177,33 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     s.expect("[137] / $$ ")?
     s.type_in("sh -c 'exit 9' # seen\n")?
     s.expect("# seen")?
+    s.expect("[9] / $$ ")?
+    // At the prompt a failure or a mistake never ends the shell, and the rest of the line still runs.
+    s.type_in("false; echo go''es on\n")?
+    s.expect("goes on")?
+    s.type_in("set nope = 1\n")?
+    s.expect("[2] / $$ ")?
+    s.type_in("fn f() {\nfalse\necho sk''ipped\n}\n")?
+    s.expect("\x1b[?2004l")?
+    s.type_in("f()\n")?
+    s.expect("[1] / $$ ")?
+    // Ctrl-C ends a loop in which no program runs, and a command whose output is wanted.
+    s.type_in("while true { }\n")?
+    s.expect("while true { }")?
+    s.expect("\x1b[?2004l")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    // Or in a function that calls itself for a long time.
+    s.type_in("fn fib(n) { if n < 2 { return n }; return fib(n - 1) + fib(n - 2) }; let q = fib(60)\n")?
+    s.expect("fib(60)")?
+    s.expect("\x1b[?2004l")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    s.type_in("let o = $$(sh -c 'echo ready >&2; exec sleep 30')\n")?
+    s.expect("ready\r\n")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    s.type_in("sh -c 'exit 9'\n")?
     s.expect("[9] / $$ ")?
     // Ctrl-D leaves with the last status.
     s.type_in("\x04")?

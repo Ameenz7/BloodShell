@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Scripting: `let`, `set`, `if`, `for`, `while`, functions, `try`, `$(...)` and script arguments (M5).
+- **Changed:** a script now stops at a command that fails, unless `||` or `try` handles it.
+- Fixed: Ctrl-C could rarely be ignored at the prompt until the next key, and pasting many lines was slow.
+- Starting a program takes about a third less time.
 - Line editing over several rows, history with search, Tab completion, colours and `BSH_PROMPT` (M4).
 - Fixed: Ctrl-C or Ctrl-Z could be lost, or hang the shell, while a pipeline was starting; opening a FIFO
   could not be interrupted; the terminal was not given back on exit or repaired after a crash; `bsh`
