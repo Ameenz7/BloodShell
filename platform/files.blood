@@ -188,6 +188,30 @@ pub fn read_back(fd: i32) -> std.bytes.Bytes needs { Unix } fails { std.sys.IoEr
     read_all(fd)?
 }
 
+/// The next line of standard input without its line break, or none at the end. It is read byte by byte, as what follows belongs to
+/// whoever reads next. With `watch`, Ctrl-C ends the wait: it fails with `EINTR`. Without, it ends the process.
+pub fn read_line(watch: bool) -> Option<std.bytes.Bytes> needs { Unix } fails { std.sys.IoError } {
+    try {
+        let out = std.bytes.Bytes.new()
+        let buf = Vec.filled<u8>(1, 0)
+        while true {
+            if watch {
+                let batch = std.os.poll_batch(0, std.os.POLLIN)
+                if Unix.poll(mut batch, std.ffi.CNfds.from_u64(1), 0)? == 0 {
+                    if interrupted(STEP_MS) { fail std.os.Errno { code: std.os.EINTR } }
+                    continue
+                }
+            }
+            let n = Unix.read(0, mut buf) catch { std.os.Errno { code } if code == std.os.EINTR && !watch => { continue }, _ => ? }
+            if n == 0 { return if out.is_empty() { .None } else { .Some(out) } }
+            if buf[0] == '\n' { break }
+            out.push_byte(buf[0])
+        }
+        if out.len() > 0 && out.byte(out.len() - 1) == '\r' { out.truncate(out.len() - 1) }
+        .Some(out)
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "input") }
+}
+
 /// Everything from here to the end of `fd`.
 pub fn read_all(fd: i32) -> std.bytes.Bytes needs { Unix } fails { std.sys.IoError } {
     try {

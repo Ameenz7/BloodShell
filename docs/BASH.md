@@ -29,6 +29,7 @@ Ctrl-Z, `jobs`, `fg` and `bg`.
 | `greet() { echo "hi $1"; }` | `fn greet(name) { echo "hi $name" }` |
 | `greet Sam` | `greet("Sam")` |
 | `$1`, `$#` | `args[0]`, `len(args)` |
+| `read -p "Name? " x` | `let x = read("Name? ")` |
 | `. lib.sh` | `source lib.bsh` |
 | `alias ll='ls -l'` | `alias ll = ls -l` |
 | `~/.bashrc` | `~/.config/bsh/config.bsh` |
@@ -54,6 +55,6 @@ as in Bash. [Writing scripts](SCRIPTING.md) has the details.
 | `${x:-default}` | `$(printenv X \|\| echo default)` for an environment variable |
 | `$((1 + 2))` | `let x = 1 + 2`, then `$x` |
 | `[[ $x == a* ]]` | `starts_with(x, "a")` |
-| `{a,b}`, `<(...)`, `(...)`, `case`, `read`, `trap`, `eval`, `!!` | nothing yet |
+| `{a,b}`, `<(...)`, `(...)`, `case`, `trap`, `eval`, `!!` | nothing yet |
 
 `bsh` says so when it meets most of these. For anything else, `bash -c '...'` and `bash script.sh` work from here too.

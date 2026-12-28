@@ -29,7 +29,7 @@ pub fn is_reserved(name: str) -> bool {
 pub fn is_native(name: str) -> bool {
     match name {
         "contains" => true, "ends_with" => true, "files" => true, "len" => true, "lines" => true,
-        "number" => true, "starts_with" => true,
+        "number" => true, "read" => true, "starts_with" => true,
         _ => false,
     }
 }

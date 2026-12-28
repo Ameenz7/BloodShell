@@ -218,6 +218,7 @@ fn count(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s
 fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     let name = call.name.clone()
+    if name == "read" && call.args.len() < 2 { return read(mut sh, call)? }
     let wanted: u64 = match name { "contains" | "ends_with" | "starts_with" => 2, _ => 1 }
     if call.args.len() != wanted {
         fail sh.mistake(call.at, "`$name` takes ${count(wanted, "argument")}, not ${call.args.len()}")
@@ -270,6 +271,27 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
 fn present(v: data.Value, name: str) -> data.Value {
     if v is .Table { .. } { return if name == "len" { v.clone() } else { v.as_text() } }
     if v is .Empty && name != "number" { .Text { bytes: std.bytes.Bytes.new() } } else { v.clone() }
+}
+
+/// Asks for a line of standard input. The question is for a person, so it is shown only if one can answer, and never becomes part
+/// of the output. No more input is a failure and not an empty answer, so that nothing goes on as if it had been answered.
+fn read(mut sh: Shell, call: frontend.Call) -> data.Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    if call.args.len() == 1 {
+        let v = eval(mut sh, call.args[0])?
+        let .Some(question) = v.to_bytes() else { fail sh.mistake(call.at, "`read` cannot ask with ${v.kind()}") }
+        if std.sys.Stdio.is_tty(0) { platform.write_to(2, question.view_of()) ?? () }
+    }
+    match try platform.read_line(sh.mode == .OwnGroup) {
+        .Ok(.Some(bytes)) => return .Text { bytes },
+        .Ok(.None) => complain("read: there is no more input"),
+        .Err(e) => {
+            if e.kind.is_interrupted() { fail Halt { flow: interrupted(mut sh) } }
+            complain("read: ${e.kind.message()}")
+        }
+    }
+    sh.status = 1
+    fail Halt { flow: sh.failed(call.at) }
 }
 
 fn holds(text: [u8], part: [u8]) -> bool {

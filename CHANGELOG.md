@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `read("Name? ")` asks the user for a line.
+- **Changed:** `read` can no longer name a function in a script.
 - Suggestions from the history while typing, as in fish and zsh-autosuggestions: → takes one.
 - `install.sh` installs `bsh` for the current user, and shows a welcome page.
 - `source FILE` loads functions and variables from another file.

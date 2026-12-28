@@ -57,6 +57,7 @@ Arguments and output are text. `number(args[0]) > 5` compares one as a number; w
 | `lines(text)` | a list of its lines |
 | `files("*.txt")` | the files that match, sorted; an empty list if none do |
 | `number(text)` | the number it says, such as `12`, `1.5` or `1e-7` |
+| `read("Name? ")` | a line that the user types; see below |
 | `contains(x, y)`, `starts_with(x, y)`, `ends_with(x, y)` | true or false; `contains` also looks in a list |
 
 In a command `$list` alone is one argument for each item. Inside other text a list is an error.
@@ -80,6 +81,18 @@ if count == 0 {
 
 `for` goes over the items of a list or the rows of a table. `while CONDITION { }` repeats, `break` leaves a loop and `continue` starts its next turn. `else` must be on the
 same line as the `}`. A lone `}` ends the block even after a command; quote it to use it as an argument.
+
+## Asking the user
+
+```bsh
+let answer = read("Delete them? (y/n) ")
+if answer == "y" { echo "deleting" } else { echo "nothing was deleted" }
+```
+
+`read` waits for a line and gives it as text, without the line break. For a number write `number(read("How many? "))`.
+
+- The question is shown only if someone can answer. If the input is a file or a pipe, `read()` takes its next line, and programs get what is left.
+- **If there is no more input, `read` fails** and the script stops, as after Ctrl-D. So a script never goes on without an answer.
 
 ## Output of a command
 

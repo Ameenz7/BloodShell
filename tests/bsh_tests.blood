@@ -236,6 +236,20 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     s.expect("[130] / $$ ")?
     s.type_in("sh -c 'exit 9'\n")?
     s.expect("[9] / $$ ")?
+    // A question: answered, given up, and asked by a copy of the shell.
+    s.type_in("let a = read(\"Who\" + \"? \")\n")?
+    s.expect("Who? ")?
+    s.type_in("Sam\n")?
+    s.expect("/ $$ ")?
+    s.type_in("echo \"hi, $$a\"; let b = read(\"Sure\" + \"? \")\n")?
+    s.expect("hi, Sam\r\nSure? ")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    s.type_in("fn ask() { let x = read(\"In\" + \"? \"); echo \"<$$x>\" }; let c = $$(ask()); echo $$c; sh -c 'exit 9'\n")?
+    s.expect("In? ")?
+    s.type_in("yes\n")?
+    s.expect("<yes>\r\n")?
+    s.expect("[9] / $$ ")?
     // Ctrl-D leaves with the last status.
     s.type_in("\x04")?
     while s.p.read_within(mut s.seen, std.time.seconds(10))? > 0 {}
@@ -969,5 +983,31 @@ test "loading files" {
         for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
         let endless = script_in(dir.path(), "source self.bsh; echo no")?
         assert endless.contains("source: files load each other more than 50 deep") && endless.ends_with("\n1") && !endless.contains("no\n")
+    }
+}
+
+@tag("integration")
+test "asking for a line" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        let end = "bsh: read: there is no more input\n"
+        let cases = [
+            // The question is not shown, as nobody is there. Programs get what follows the line.
+            ("Sam\\none\\ntwo\\n", "let n = read(\"Name? \"); echo \"<$$n>\"; cat", "<Sam>\none\ntwo\n0"),
+            ("b\\na", "let x = read(); let y = read(); echo $$y $$x", "a b\n0"),
+            ("a \\r\\n\\n", "let x = read(); let y = read(); echo \"<$$x><$$y>\"", "<a ><>\n0"),
+            ("17\\n", "if number(read()) < 18 { echo young }", "young\n0"),
+            // No answer is not an empty one.
+            ("", "let x = read('sure? '); echo no", "${end}bsh: -c:1:9: stopped, because this failed with status 1\n1"),
+            ("", "fn ask() { return read() }; if try ask() { echo no } else { echo handled }", "handled\n${end}0"),
+            ("", "let x = read(1, 2)", "bsh: -c:1:9: `read` takes 1 argument, not 2\n2"),
+            ("", "let x = read([1])", "bsh: -c:1:9: `read` cannot ask with a list\n2"),
+        ]
+        for c in cases {
+            let cmd = std.sys.command("sh")
+            for a in ["-c", "printf \"$$1\" | \"$$2\" -c \"$$3\"", "sh", c.0.clone(), bin(), c.1.clone()] { std.sys.arg(mut cmd, a) }
+            let got = std.sys.Process.run_status(cmd)?
+            let code = match got.status { .Code(n) => "$n", _ => "?" }
+            std.test.assert_eq(c.1, "${got.stdout}${got.stderr}$code", c.2)
+        }
     }
 }
