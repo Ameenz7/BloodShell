@@ -18,6 +18,21 @@ you typed or took.
 
 Pasted text never runs until you press Enter. A command that starts with a space is not saved in the history.
 
+## Paused and background programs
+
+| Command | Does |
+|---|---|
+| `make &` | runs it in the background; its end is reported before the next prompt |
+| Ctrl-Z | pauses the running program and returns to the prompt |
+| `jobs` | lists what is paused or in the background |
+| `fg`, `fg %2` | brings back the job paused last, or job 2 |
+| `bg`, `bg %2` | lets a paused job go on in the background |
+| `wait`, `wait %2` | waits for all jobs, or for job 2 |
+| `kill %2`, `kill -INT %2` | ends job 2, or sends it another signal |
+
+Ctrl-Z also drops the rest of the line, or the loop, that the program was in. Leaving the shell with paused jobs takes a second `exit`; they
+are then ended.
+
 ## Your configuration
 
 `~/.config/bsh/config.bsh` is a script that runs before the first prompt. Its variables and functions stay:
