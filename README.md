@@ -159,6 +159,15 @@ bsh --parse SOURCE  show how SOURCE is parsed, without running it
 - A redirect's wildcard must match exactly one file.
 - Unsupported syntax is an error, and a script containing any does not start.
 
+## Install
+
+```sh
+./install.sh
+```
+
+This builds `bsh` and puts it in `~/.local/bin`, or in the directory you give. Run it again to update; shells that are open keep
+the old version until you start them again. To remove it, delete `~/.local/bin/bsh`.
+
 ## Build and test
 
 You need Blood 0.0.25 and Clang 16 or newer. Only Debian 13 on x86-64 has been tested.

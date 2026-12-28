@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `install.sh` installs `bsh` for the current user.
 - `source FILE` loads functions and variables from another file.
 - Sizes in code: `where size > 1mb`, also `kb gb tb`, and `kib mib gib tib` for steps of 1024.
 - `x == ""` and `x != ""` also work if `x` is a number or true or false.
