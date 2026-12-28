@@ -32,12 +32,12 @@ fn Output.complain(mut io: Output, text: str) { io.err.push_str("bsh: $text\n") 
 
 /// Whether the command would change the shell, which it must not do from inside a pipeline.
 fn changes_shell(name: str, args: Vec<std.bytes.Bytes>) -> bool {
-    match name { "cd" => true, "exit" => true, "unset" => true, "export" => args.len() > 1, _ => false }
+    match name { "cd" => true, "exit" => true, "unset" => true, "fg" => true, "bg" => true, "wait" => true, "export" => args.len() > 1, _ => false }
 }
 
 fn is_builtin(name: str) -> bool {
     match name {
-        "cd" => true, "echo" => true, "exit" => true, "export" => true, "pwd" => true, "unset" => true,
+        "bg" | "cd" | "echo" | "exit" | "export" | "fg" | "jobs" | "pwd" | "unset" | "wait" => true,
         _ => false,
     }
 }
@@ -45,12 +45,18 @@ fn is_builtin(name: str) -> bool {
 fn shown(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
 
 /// Runs built-in `name`; `args[0]` is the name. Sets `$?`.
-fn run_builtin(mut sh: Shell, name: str, args: Vec<std.bytes.Bytes>, mut io: Output) -> Flow needs { platform.Unix } {
+fn run_builtin(mut sh: Shell, name: str, args: Vec<std.bytes.Bytes>, mut io: Output) -> Flow
+    needs { platform.Unix, std.sys.Stdio } {
     if name == "exit" { return exit(mut sh, args, mut io) }
+    if name == "fg" { return fg(mut sh, args, mut io) }
+    if name == "wait" { return wait_jobs(mut sh, args, mut io) }
     sh.status = match name {
+        "bg" => bg(mut sh, args, mut io),
         "cd" => cd(mut sh, args, mut io),
         "echo" => echo(args, mut io),
         "export" => export(mut sh, args, mut io),
+        "jobs" => list_jobs(mut sh, mut io),
+        "kill" => kill(mut sh, args, mut io),
         "pwd" => pwd(mut io),
         _ => unset(mut sh, args, mut io),
     }
@@ -78,8 +84,9 @@ fn pwd(mut io: Output) -> u8 needs { platform.Unix } {
 }
 
 fn echo(args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 {
-    let newline = args.len() < 2 || shown(args[1]) != "-n"
-    let first: u64 = if newline { 1 } else { 2 }
+    let first: u64 = 1
+    while first < args.len() && shown(args[first]) == "-n" { first += 1 }
+    let newline = first == 1
     for i in first..args.len() {
         if i > first { io.out.push_byte(' ') }
         io.out.push_bytes(args[i].view_of())

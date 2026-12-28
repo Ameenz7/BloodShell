@@ -50,7 +50,7 @@ test "built-ins, statuses and joiners" {
 test "a script that cannot run completely does not start" {
     let cases = [
         ("echo a\nif b { let = 1 }", "bsh: t:2:12: expected a variable's name\n2"),
-        ("echo a; ls &", "bsh: t:1:12: running in the background with `&` is not supported yet\n2"),
+        ("echo a; let x = 1 &", "bsh: t:1:19: only a command or a call can run in the background with `&`\n2"),
         ("echo a && 'b", "bsh: t:1:11: expected a closing `'`\n2"),
     ]
     for c in cases {

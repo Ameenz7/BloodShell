@@ -109,7 +109,7 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
         if problem is .Some(e) { fail e }
         if cut { return .Done { status: failed, flow: .Continue } }
         let name = shown(args[0])
-        if is_builtin(name) {
+        if is_builtin(name) || (name == "kill" && names_job(args)) {
             if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before the built-in `$name` is not supported" } }
             if piped && changes_shell(name, args) {
                 fail ExpandError { message: "$name: cannot change the shell from inside a pipeline" }
@@ -173,28 +173,22 @@ pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys
         wirings.push(move w)
     }
 
-    let job = platform.Job.new(sh.mode)
+    let job = platform.Job.new(sh.mode, sh.replace && last == 0)
     let ends = start_all(mut job, mut stages, mut wirings, mut held)
     platform.Held.close(move held)
     job.foreground()
-    let waited = platform.Job.wait(move job, { => complain("pausing with Ctrl-Z is not supported yet; resumed") })
+    let pids = job.pids()
     let next: u64 = 0
-    let statuses: Vec<platform.ExitStatus> = []
+    let members: Vec<Member> = []
     for e in ends {
         match e {
-            .Some(s) => statuses.push(s),
-            .None => { statuses.push(waited[next]); next += 1 }
+            .Some(status) => members.push(Member { pid: 0, state: .Ended { status } }),
+            .None => { members.push(Member { pid: pids[next], state: .Running }); next += 1 }
         }
     }
-    sh.status = pipeline_status(statuses)
-    if sh.mode == .OwnGroup && waited.len() > 0 {
-        // A program that crashed may have left echo off, or worse.
-        let crashed = false
-        for s in waited { if s.to_code() > 128 { crashed = true } }
-        if !crashed { sh.modes = platform.terminal_modes() } else if sh.modes is .Some(m) { platform.set_terminal_modes(m) }
-    }
-    if sh.mode == .OwnGroup && waited.contains(.Signal(2)) { return interrupted(mut sh) }
-    flow
+    let b = Background { id: 0, text: sh.text(p.commands[0].at, p.end), group: job.group(), members }
+    let ended = finish(mut sh, move job, move b)
+    if ended == .Continue { flow } else { ended }
 }
 
 /// Ends the script after Ctrl-C, which leaves the cursor after `^C`.

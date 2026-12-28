@@ -81,6 +81,7 @@ fn next_code(src: [u8], mut cur: Cursor, mut start: u64) -> CodeToken fails { Pa
     let known = std.bytes.of_str("=<>+-*/%()[]{},;")
     if std.bytes.find_byte(known, 0, known.len(), c) < known.len() { cur.pos += 1; return .Sign { sign: c } }
     if c == '&' && d == '&' { fail .Syntax { at: i, message: "in code, write `and` instead of `&&`" } }
+    if c == '&' { fail .Syntax { at: i, message: "only a command or a call can run in the background with `&`" } }
     if c == '|' && d == '|' { fail .Syntax { at: i, message: "in code, write `or` instead of `||`" } }
     if c == '!' { fail .Syntax { at: i, message: "in code, write `not` instead of `!`" } }
     fail .Syntax { at: i, message: "this has no meaning in code; put text in quotes" }

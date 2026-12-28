@@ -45,6 +45,8 @@ test "prompts" {
     provide { platform.Unix } {
         let sh = runtime.Shell.new(std.sys.EnvMap.from([])?, .Shared)
         sh.status = 3
+        // Without a setting, a failure does not show.
+        assert !prompt(sh, false).contains("3") && prompt(sh, false).ends_with(" $$ ")
         let cases = [
             ("{status}> ", "[3] > "),
             ("{red}x{reset} ", "\x1b[31mx\x1b[0m \x1b[0m"),

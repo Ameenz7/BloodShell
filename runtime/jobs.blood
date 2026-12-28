@@ -1,0 +1,358 @@
+/// Commands in the background, and those paused with Ctrl-Z.
+namespace runtime
+
+/// One command of a job. Those that ran inside the shell have no process: their `pid` is 0.
+@derive(Copy)
+struct Member { pid: i32, state: platform.State }
+
+/// A pipeline or chain that the shell does not wait for.
+struct Background {
+    /// The number the user knows it by; 0 while it is still in the foreground.
+    id: u64
+    text: str
+    /// Its process group, or 0 in a script, where it stays in that of the shell.
+    group: i32
+    members: Vec<Member>
+    /// How the terminal was set up when it was paused.
+    modes: Option<std.sys.TtyMode> = .None
+    /// Whether the user knows that it is paused.
+    told: bool = false
+}
+
+fn Background.waiting_for(b: Background) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for m in b.members { if !(m.state is .Ended { .. }) { out.push(m.pid) } }
+    out
+}
+
+fn Background.is_over(b: Background) -> bool { b.waiting_for().len() == 0 }
+
+/// Paused if some of it is and nothing is running.
+fn Background.is_paused(b: Background) -> bool {
+    let paused = false
+    for m in b.members {
+        if m.state is .Running { return false }
+        if m.state is .Paused { .. } { paused = true }
+    }
+    paused
+}
+
+/// Records that it was told to go on.
+fn Background.resumed(mut b: Background) {
+    for i in 0..b.members.len() { if b.members[i].state is .Paused { .. } { b.members[i].state = .Running } }
+    b.told = false
+}
+
+fn Background.status(b: Background) -> u8 {
+    let ends: Vec<platform.ExitStatus> = []
+    for m in b.members { if m.state is .Ended { status } { ends.push(status) } }
+    pipeline_status(ends)
+}
+
+fn Background.describe(b: Background) -> str {
+    let code = b.status()
+    let state = if b.is_paused() { "paused" } else if !b.is_over() { "running" } else if code == 0 { "done" }
+        else if code > 128 { "ended by signal ${code - 128}" } else { "failed with status $code" }
+    "[${b.id}] $state  ${b.text}"
+}
+
+/// The source between two offsets on one line, to show to the user.
+fn Shell.text(sh: Shell, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    if sh.source < sh.sources.len() {
+        for c in sh.sources[sh.source].text.view_of()[from..to] { out.push_byte(if c < 32 || c == 127 { ' ' } else { c }) }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim().clone()
+}
+
+/// Turns this copy of the shell into one that only finishes what it was made for. With `replace`, the
+/// next program it runs is the last thing it does, and takes its place.
+fn Shell.become_copy(mut sh: Shell, replace: bool) {
+    sh.mode = .Shared
+    sh.jobs = []
+    sh.replace = replace
+}
+
+/// Whether a chain is one plain command.
+fn is_single(first: frontend.Step, rest: Vec<frontend.Chained>) -> bool {
+    match first { .Pipeline { pipeline } => rest.len() == 0 && pipeline.commands.len() == 1, _ => false }
+}
+
+/// Records what happened to processes in the background.
+fn Shell.note(mut sh: Shell, changes: Vec<platform.Change>) {
+    for c in changes {
+        for j in 0..sh.jobs.len() {
+            for m in 0..sh.jobs[j].members.len() {
+                // A number is used again once its process has ended.
+                if sh.jobs[j].members[m].pid != c.pid || sh.jobs[j].members[m].state is .Ended { .. } { continue }
+                sh.jobs[j].members[m].state = c.state
+                if c.state is .Running { sh.jobs[j].told = false }
+            }
+        }
+    }
+}
+
+/// Adds a job to the list and gives its number.
+fn Shell.keep(mut sh: Shell, move b: Background) -> u64 {
+    if b.id == 0 {
+        b.id = 1
+        for other in sh.jobs { if other.id >= b.id { b.id = other.id + 1 } }
+    }
+    let id = b.id
+    sh.jobs.push(move b)
+    id
+}
+
+/// Tells the user what has changed since the last prompt, and forgets jobs that have ended.
+pub fn Shell.report_jobs(mut sh: Shell) needs { platform.Unix, std.sys.Stdio } {
+    sh.note(platform.changes(false))
+    let left: Vec<Background> = []
+    for b in sh.jobs {
+        if b.is_over() { std.sys.Stdio.eprintln(b.describe()); continue }
+        let kept = b.clone()
+        if b.is_paused() && !b.told { std.sys.Stdio.eprintln(b.describe()); kept.told = true }
+        left.push(move kept)
+    }
+    sh.jobs = left
+}
+
+pub fn Shell.has_paused(sh: Shell) -> bool {
+    for b in sh.jobs { if b.is_paused() { return true } }
+    false
+}
+
+/// Starts a chain in a copy of the shell and does not wait for it. Everything in it happens there,
+/// so that a slow `$(...)` or a FIFO does not hold up the shell.
+fn run_background(mut sh: Shell, first: frontend.Step, rest: Vec<frontend.Chained>, at: u64, end: u64) -> Flow
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    // Also collects those that have ended, which would stay as zombies in a long script.
+    sh.note(platform.changes(false))
+    let held = platform.Held.new()
+    let job = platform.Job.new(sh.mode)
+    let started = try {
+        // In a script it must not take the input of the commands that follow. At a terminal, reading
+        // pauses it.
+        let input = if sh.mode == .OwnGroup { -1 } else { held.open(b"/dev/null", .Read)? }
+        if job.copy_shell(input, -1)? {
+            sh.become_copy(is_single(first, rest))
+            let _ = run_chain(mut sh, first, rest, at)
+            platform.leave(sh.status)
+        }
+    }
+    platform.Held.close(move held)
+    let (pids, group) = platform.Job.release(move job)
+    if started is .Err(e) {
+        complain("${e.path}: ${e.kind.message()}")
+        sh.status = 1
+        return sh.failed(at)
+    }
+    let members: Vec<Member> = []
+    for pid in pids { members.push(Member { pid, state: .Running }) }
+    let id = sh.keep(Background { id: 0, text: sh.text(at, end), group, members })
+    if sh.mode == .OwnGroup { std.sys.Stdio.eprintln("[$id] ${pids[0]}") }
+    sh.status = 0
+    .Continue
+}
+
+/// Waits for a job in the foreground and sets `$?`. If it is paused, it joins the list and the rest of
+/// what was typed is dropped.
+fn finish(mut sh: Shell, move job: platform.Job, move b: Background) -> Flow needs { platform.Unix, std.sys.Stdio } {
+    let others: Vec<platform.Change> = []
+    let states = platform.Job.wait(move job, mut others, { => true })
+    sh.note(others)
+    let next: u64 = 0
+    let crashed = false
+    let cut = false
+    for i in 0..b.members.len() {
+        if b.members[i].state is .Ended { .. } { continue }
+        b.members[i].state = states[next]
+        if states[next] is .Ended { status } {
+            if status.to_code() > 128 { crashed = true }
+            if status == .Signal(2) { cut = true }
+        }
+        next += 1
+    }
+    let interactive = sh.mode == .OwnGroup && states.len() > 0
+    if interactive && !b.is_over() {
+        b.modes = platform.terminal_modes()
+        if sh.modes is .Some(m) { platform.set_terminal_modes(m) }
+        b.told = true
+        let id = sh.keep(move b)
+        // The cursor is after `^Z`.
+        std.sys.Stdio.eprintln("")
+        for j in sh.jobs { if j.id == id { std.sys.Stdio.eprintln(j.describe()) } }
+        sh.status = 148
+        return .Abandon
+    }
+    sh.status = b.status()
+    if interactive {
+        // A program that crashed may have left echo off, or worse.
+        if !crashed { sh.modes = platform.terminal_modes() } else if sh.modes is .Some(m) { platform.set_terminal_modes(m) }
+        if cut { return interrupted(mut sh) }
+    }
+    .Continue
+}
+
+/// The place in the list of the job that `arg` names: `%2` or `2`.
+fn Shell.job(sh: Shell, arg: std.bytes.Bytes) -> Option<u64> {
+    let text = shown(arg)
+    let digits = if text.starts_with("%") { text[1..text.len()].clone() } else { text.clone() }
+    let id = (try std.num.parse_u64(digits)).ok() ?? 0
+    for i in 0..sh.jobs.len() { if sh.jobs[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The job that `fg` or `bg` is about: the one named, or the one paused last, or else (for `fg`) the
+/// one started last. Reports it if there is none.
+fn Shell.pick(sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> Option<u64> {
+    let name = shown(args[0])
+    if sh.mode != .OwnGroup { io.complain("$name: only works at the prompt"); return .None }
+    if args.len() > 2 { io.complain("$name: expected one job, such as %1"); return .None }
+    if args.len() == 2 {
+        let found = sh.job(args[1])
+        if found is .None { io.complain("$name: there is no job `${shown(args[1])}`") }
+        return found
+    }
+    let found: Option<u64> = .None
+    for i in 0..sh.jobs.len() { if sh.jobs[i].is_paused() { found = .Some(i) } }
+    if found is .None && name == "fg" && sh.jobs.len() > 0 { found = .Some(sh.jobs.len() - 1) }
+    if found is .None { io.complain(if name == "bg" { "bg: no job is paused" } else { "fg: there are no jobs" }) }
+    found
+}
+
+/// Takes a job out of the list.
+fn Shell.take(mut sh: Shell, at: u64) -> Background {
+    let taken = sh.jobs[at].clone()
+    let left: Vec<Background> = []
+    for i in 0..sh.jobs.len() { if i != at { left.push(sh.jobs[i].clone()) } }
+    sh.jobs = left
+    taken
+}
+
+fn fg(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> Flow needs { platform.Unix, std.sys.Stdio } {
+    sh.note(platform.changes(false))
+    let .Some(at) = sh.pick(args, mut io) else { sh.status = 1; return .Continue }
+    let b = sh.take(at)
+    std.sys.Stdio.eprintln(b.text)
+    if b.modes is .Some(m) { platform.set_terminal_modes(m) }
+    let job = platform.Job.again(b.waiting_for(), b.group)
+    job.foreground()
+    job.resume()
+    b.resumed()
+    finish(mut sh, move job, move b)
+}
+
+fn bg(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 needs { platform.Unix } {
+    sh.note(platform.changes(false))
+    let .Some(at) = sh.pick(args, mut io) else { return 1 }
+    if sh.jobs[at].is_paused() {
+        let job = platform.Job.again(sh.jobs[at].waiting_for(), sh.jobs[at].group)
+        job.resume()
+        let _ = platform.Job.release(move job)
+        sh.jobs[at].resumed()
+    }
+    io.line(std.bytes.of_str(sh.jobs[at].describe()))
+    0
+}
+
+fn list_jobs(mut sh: Shell, mut io: Output) -> u8 needs { platform.Unix } {
+    sh.note(platform.changes(false))
+    let left: Vec<Background> = []
+    for b in sh.jobs {
+        io.line(std.bytes.of_str(b.describe()))
+        // In a script `wait` still has to give its status.
+        if !b.is_over() || sh.mode != .OwnGroup { left.push(b.clone()) }
+    }
+    sh.jobs = left
+    0
+}
+
+/// Waits for the jobs named, or for all. The status is that of the last one that failed, or 0.
+fn wait_jobs(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> Flow needs { platform.Unix, std.sys.Stdio } {
+    let wanted: Vec<u64> = []
+    for i in 1..args.len() {
+        let .Some(at) = sh.job(args[i]) else {
+            io.complain("wait: there is no job `${shown(args[i])}`")
+            sh.status = 2
+            return .Continue
+        }
+        wanted.push(sh.jobs[at].id)
+    }
+    if args.len() == 1 { for b in sh.jobs { wanted.push(b.id) } }
+    let block = false
+    while true {
+        let changes = platform.changes(block)
+        let lost = block && changes.len() == 0
+        sh.note(changes)
+        let running = false
+        for j in 0..sh.jobs.len() {
+            if !wanted.contains(sh.jobs[j].id) || sh.jobs[j].is_over() { continue }
+            if sh.mode == .OwnGroup && sh.jobs[j].is_paused() {
+                io.complain("wait: job ${sh.jobs[j].id} is paused; continue it with `fg` or `bg`")
+                sh.status = 1
+                return .Continue
+            }
+            running = true
+            // There are no children left, so nothing more will be known.
+            if lost { for m in 0..sh.jobs[j].members.len() { sh.jobs[j].members[m].state = .Ended { status: .Unknown } } }
+        }
+        if !running { break }
+        // An interactive shell has to look for Ctrl-C itself; any other is ended by it.
+        if sh.mode == .OwnGroup { if platform.interrupted(20) { return interrupted(mut sh) } } else { block = true }
+    }
+    sh.status = 0
+    let left: Vec<Background> = []
+    for b in sh.jobs {
+        if !wanted.contains(b.id) { left.push(b.clone()); continue }
+        if b.status() != 0 { sh.status = b.status() }
+    }
+    sh.jobs = left
+    .Continue
+}
+
+/// Whether `kill` is about a job and not only about processes, which the program `kill` handles.
+fn names_job(args: Vec<std.bytes.Bytes>) -> bool {
+    for a in args { if a.len() > 1 && a.byte(0) == '%' { return true } }
+    false
+}
+
+const SIGNALS: [(str, i32); 10] = [("HUP", 1), ("INT", 2), ("QUIT", 3), ("KILL", 9), ("USR1", 10), ("USR2", 12), ("TERM", 15),
+    ("CONT", 18), ("STOP", 19), ("TSTP", 20)]
+
+fn signal_number(text: str) -> Option<i32> {
+    let name = text.upper()
+    for s in SIGNALS { if name == s.0 || name == "SIG${s.0}" { return .Some(s.1) } }
+    let n = (try std.num.parse_u64(text)).ok() ?? 0
+    if n > 0 && n < 65 { .Some(n.to_i32()) } else { .None }
+}
+
+/// `kill [-SIGNAL] %JOB...`
+fn kill(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 needs { platform.Unix } {
+    sh.note(platform.changes(false))
+    let signal: i32 = 15
+    let status: u8 = 0
+    for i in 1..args.len() {
+        let text = shown(args[i])
+        if i == 1 && text.starts_with("-") {
+            let .Some(n) = signal_number(text[1..text.len()]) else { io.complain("kill: unknown signal `$text`"); return 2 }
+            signal = n
+            continue
+        }
+        if !text.starts_with("%") { io.complain("kill: `$text` is not a job; name processes in a command of their own"); return 2 }
+        let .Some(at) = sh.job(args[i]) else {
+            io.complain("kill: there is no job `$text`")
+            status = 1
+            continue
+        }
+        let b = sh.jobs[at].clone()
+        let targets: Vec<i32> = if b.group != 0 { [-b.group] } else { b.waiting_for() }
+        for t in targets {
+            if !platform.send(t, signal) { io.complain("kill: job ${b.id} has ended"); status = 1 }
+            // A paused program could not act on it.
+            else if signal < 18 { let _ = platform.send(t, 18) }
+        }
+        // Known at once, so that a `wait` that follows does not take it for paused.
+        if signal <= 18 { sh.jobs[at].resumed() }
+    }
+    status
+}

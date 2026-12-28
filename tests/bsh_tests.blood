@@ -138,7 +138,10 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     s.type_in("sh -c 'echo ready; read x; echo got $$x'\n")?
     s.expect("ready\r\n")?
     s.type_in("\x1a")?
-    s.expect("resumed")?
+    s.expect("\r\n[1] paused  sh -c")?
+    s.expect("[148] / $$ ")?
+    s.type_in("fg\n")?
+    s.expect("got $$x'\r\n")?
     s.type_in("it\n")?
     s.expect("got it")?
     s.expect("/ $$ ")?
@@ -150,7 +153,9 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     s.type_in("sh -c 'echo ready >&2; exec cat' | tr a-z A-Z\n")?
     s.expect("ready\r\n")?
     s.type_in("\x1a")?
-    s.expect("resumed")?
+    s.expect("[148] / $$ ")?
+    s.type_in("fg\n")?
+    s.expect("tr a-z A-Z\r\n")?
     s.type_in("shout\n\x04")?
     s.expect("SHOUT")?
     s.expect("/ $$ ")?
@@ -168,9 +173,25 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
         s.type_in("sh -c 'echo ready >&2; exec sleep 30' | sleep 31\n")?
         s.expect("ready\r\n")?
         s.type_in("\x1a")?
-        s.expect("resumed")?
+        s.expect("[148] / $$ ")?
+        s.type_in("fg\n")?
+        s.expect("sleep 31\r\n")?
         s.type_in("\x03")?
         s.expect("[130] / $$ ")?
+    }
+    // Or between Enter and the start of the program.
+    for _ in 0..20 {
+        s.type_in("sleep 30\n")?
+        s.expect("\x1b[?2004l")?
+        s.type_in("\x1a")?
+        s.expect("[148] / $$ ")?
+        s.type_in("kill -9 %1; wait\n")?
+        s.expect("$$ ")?
+        s.expect("\x1b[?2004l")?
+        s.expect("$$ ")?
+        s.type_in("jobs\n")?
+        s.expect("\x1b[?2004l")?
+        s.expect("$$ ")?
     }
     // A program that dies with echo off does not leave it off.
     s.type_in("sh -c 'stty -echo; kill -9 $$$$'\n")?
@@ -215,8 +236,9 @@ priv fn start(dir: str, term: str) -> Session needs { std.sys.Env, pty.PtySys, s
     let options = pty.SpawnOptions.new(pty.WinSize.new(33, 101))
     options.cwd = "/"
     options.env = .Overlay {
-        set: [("HOME", dir.clone()), ("TERM", term.clone()), ("NO_COLOR", "1")]
-        unset: ["BSH_PROMPT", "BSH_HISTORY", "XDG_STATE_HOME"]
+        // With the status, so that the tests can see it.
+        set: [("HOME", dir.clone()), ("TERM", term.clone()), ("NO_COLOR", "1"), ("BSH_PROMPT", "{status}{dir} $$ ")]
+        unset: ["BSH_HISTORY", "XDG_STATE_HOME"]
     }
     Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
 }
@@ -226,7 +248,7 @@ priv fn finish(move s: Session, result: Result<(), std.sys.IoError>) -> pty.Exit
     needs { pty.PtySys, std.os.Libc, std.test.Asserts } {
     let Session { p, .. } = move s
     let status = if result is .Ok(_) { pty.Pty.close(move p) } else { pty.Pty.kill_and_close(move p) }
-    if result is .Err(e) { std.test.assert_eq("session", e.path, "") }
+    if result is .Err(e) { std.test.assert_eq("session: ${e.path}", "failed", "worked") }
     status
 }
 
@@ -315,5 +337,88 @@ test "editing, history and a plain terminal" {
         result = try plainly(mut third)
         assert !std.text.from_utf8_lossy(third.seen.view_of()).contains("\x1b")
         let _ = finish(move third, result)
+    }
+}
+
+priv fn juggle(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    // In the background, and reported when it ends.
+    s.type_in("sh -c 'exit 3' &\n")?
+    s.expect("[1] ")?
+    s.expect("/ $$ ")?
+    s.type_in("sleep 0.3\n")?
+    s.expect("[1] failed with status 3  sh -c 'exit 3'\r\n")?
+    s.expect("/ $$ ")?
+    // Reading the terminal pauses it until it is in the foreground.
+    s.type_in("cat &\n")?
+    s.expect("/ $$ ")?
+    s.type_in("sleep 0.3\n")?
+    s.expect("[1] paused  cat\r\n")?
+    s.expect("/ $$ ")?
+    s.type_in("fg\n")?
+    s.expect("\x1b[?2004l")?
+    s.expect("cat\r\n")?
+    s.type_in("ec''hoed\n\x04")?
+    s.expect("ec''hoed\r\nec''hoed\r\n")?
+    s.expect("/ $$ ")?
+    // Each program has its own terminal settings, and so does the shell.
+    s.type_in("sh -c 'stty -echo; echo ready; kill -STOP $$$$; stty -a | grep -o -w -e -echo; stty echo'\n")?
+    s.expect("ready\r\n")?
+    s.expect("[148] / $$ ")?
+    s.type_in("stty -a | grep -c -w -e -echo\n")?
+    s.expect("\x1b[?2004l")?
+    s.expect("0\r\n")?
+    s.expect("[1] / $$ ")?
+    s.type_in("fg\n")?
+    s.expect("stty echo'\r\n-echo\r\n")?
+    s.expect("/ $$ ")?
+    // By number; and Ctrl-C at `wait` leaves the job alone.
+    s.type_in("sleep 41 &\n")?
+    s.expect("\x1b[?2004l[1] ")?
+    s.expect("/ $$ ")?
+    s.type_in("sleep 42\n")?
+    s.expect("\x1b[?2004l")?
+    s.type_in("\x1a")?
+    s.expect("[2] paused  sleep 42\r\n")?
+    s.expect("[148] / $$ ")?
+    s.type_in("wait %1\n")?
+    s.expect("\x1b[?2004l")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    s.type_in("bg %2; jobs\n")?
+    s.expect("[2] running  sleep 42\r\n[1] running  sleep 41\r\n[2] running  sleep 42\r\n")?
+    s.type_in("kill %1 %2; wait\n")?
+    s.expect("[143] / $$ ")?
+    // Leaving paused jobs needs to be said twice.
+    s.type_in("sleep 43\n")?
+    s.expect("\x1b[?2004l")?
+    s.type_in("\x1a")?
+    s.expect("[148] / $$ ")?
+    s.type_in("exit 5\n")?
+    s.expect("there are paused jobs")?
+    s.expect("/ $$ ")?
+    s.leave()?
+}
+
+@tag("integration")
+@target(os: "linux")
+test "job control" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = start(dir.path(), "xterm")?
+        let result = try juggle(mut s)
+        let _ = finish(move s, result)
+        let cases = [
+            ("sleep 0.2 && echo two & echo one; wait; echo three", "one\ntwo\nthree\n0"),
+            ("sh -c 'exit 3' & true & wait || echo $$?; wait; jobs", "3\n0"),
+            ("sleep 9 & kill %1; wait || echo $$?", "143\n0"),
+            ("fn f(x) { echo \"<$$x>\"; false }; f('a') & wait %1 || echo $$?", "<a>\n1\n0"),
+            // It does not take the script's input, change the shell, or hold up `$(...)`.
+            ("cat & wait; cd / & wait; let x = $$(sleep 5 & echo hi); echo $$x", "hi\n0"),
+            ("fg; echo no", "bsh: fg: only works at the prompt\nbsh: -c:1:1: stopped, because this failed with status 1\n1"),
+            ("sleep 9 | wait", "bsh: wait: cannot change the shell from inside a pipeline\n1"),
+        ]
+        for c in cases { std.test.assert_eq(c.0, script(c.0)?, c.1) }
     }
 }

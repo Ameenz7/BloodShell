@@ -98,6 +98,19 @@ echo "$bytes bytes"
 
 A function can be used above the place where it is written. To pipe what one prints, use `$(name(...))`.
 
+## In the background
+
+```bsh
+sleep 0.2 &
+sh -c "exit 3" &
+echo "both have started"
+wait || echo "one failed with $?"
+```
+
+`&` runs a command, a chain such as `a && b`, or a call without waiting for it, in a copy of the shell. It reads from
+`/dev/null`. A failure there does not stop the script. `wait` fails if a job did, so end with `wait` to notice.
+The same goes for a mistake in code there. A script does not wait at its end by itself.
+
 ## When something fails
 
 There are two kinds of failure.

@@ -71,6 +71,7 @@ fn run_block(mut sh: Shell, statements: Vec<frontend.Statement>) -> Flow
 fn run_statement(mut sh: Shell, st: frontend.Statement) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     match st {
         .Chain { first, rest, at } => run_chain(mut sh, first, rest, at),
+        .Background { first, rest, at, end } => run_background(mut sh, first, rest, at, end),
         .Function { .. } => .Continue,
         .Break => .Break,
         .Continue => .Next,
@@ -198,8 +199,10 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
         let fd = held.scratch()?
         // Says that a mistake in code ended the copy, which its status alone cannot.
         let broken = held.scratch()?
-        if job.copy_shell(fd)? {
-            sh.mode = .Shared
+        if job.copy_shell(-1, fd)? {
+            let single = false
+            if script.statements.len() == 1 && script.statements[0] is .Chain { first, rest, .. } { single = is_single(first, rest) }
+            sh.become_copy(single)
             // Recursion through `$(...)` costs a process each time, so it ends sooner.
             sh.depth += 50
             if run_script(mut sh, script) == .Broken { platform.write_to(broken, b"!") ?? () }
@@ -208,7 +211,12 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
         (fd, broken)
     }
     job.foreground()
-    let ends = platform.Job.wait(move job, { => complain("pausing with Ctrl-Z is not supported yet; resumed") })
+    let others: Vec<platform.Change> = []
+    let states = platform.Job.wait(move job, mut others, { =>
+        complain("a command whose output is needed cannot be paused; resumed")
+        false
+    })
+    sh.note(others)
     let broken = false
     let text: Result<std.bytes.Bytes, std.sys.IoError> = match started {
         .Ok(fds) => {
@@ -226,10 +234,11 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
             fail Cut { flow: .Stop }
         }
     }
-    if ends[0].to_code() != 0 {
-        sh.status = ends[0].to_code()
+    let end: platform.ExitStatus = if states[0] is .Ended { status } { status } else { .Unknown }
+    if end.to_code() != 0 {
+        sh.status = end.to_code()
         if broken { fail Cut { flow: .Broken } }
-        fail Cut { flow: if sh.mode == .OwnGroup && ends[0] == .Signal(2) { .Abandon } else { .Stop } }
+        fail Cut { flow: if sh.mode == .OwnGroup && end == .Signal(2) { .Abandon } else { .Stop } }
     }
     let n = out.len()
     while n > 0 && out.byte(n - 1) == '\n' { n -= 1 }

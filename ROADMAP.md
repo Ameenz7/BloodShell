@@ -8,7 +8,7 @@
 | M3 Pipelines and redirections | **done** on Debian x86-64 |
 | M4 Interactive editing | **done** on Debian x86-64 |
 | M5 Scripting | **done** on Debian x86-64 |
-| M6 Job control, structured pipelines, configuration | next |
+| M6 Job control, configuration, structured pipelines | job control **done** on Debian x86-64; configuration is next |
 | M7 macOS and Windows | |
 
 ## M0 acceptance

@@ -47,6 +47,9 @@ pub fn Terminal.wait(t: Terminal, ms: i32) -> Wake needs { Unix } fails { std.sy
             if batch.items[0].revents != 0 {
                 let info = std.os.SignalfdSiginfo { words: [0; 32] }
                 if (Unix.signalfd_read(t.signals, mut info, 128) ?? 0) == 128 {
+                    // Ctrl-Z means nothing here. It is taken now, and not when the command starts, as
+                    // one typed after Enter is for the command.
+                    if info.words[0] == SIGTSTP.to_u32() { continue }
                     return if info.words[0] == SIGINT.to_u32() { .Interrupt } else { .Resize }
                 }
                 continue

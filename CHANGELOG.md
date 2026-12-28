@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Job control: `&`, Ctrl-Z, `jobs`, `fg`, `bg`, `wait` and `kill %1` (M6).
+- **Changed:** Ctrl-Z pauses a program instead of resuming it at once.
+- **Changed:** the prompt no longer shows the status of a failed command. `$?` has it, and `{status}` in `BSH_PROMPT`
+  brings it back.
+- Fixed: `echo -n -n` printed the second `-n`.
 - Scripting: `let`, `set`, `if`, `for`, `while`, functions, `try`, `$(...)` and script arguments (M5).
 - **Changed:** a script now stops at a command that fails, unless `||` or `try` handles it.
 - Fixed: Ctrl-C could rarely be ignored at the prompt until the next key, and pasting many lines was slow.

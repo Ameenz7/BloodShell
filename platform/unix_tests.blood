@@ -14,9 +14,10 @@ priv fn sh(script: str) -> Program {
 priv fn run(p: Program) -> ExitStatus needs { Unix } fails { LaunchError } {
     let job = Job.new(.Shared)
     let started = try job.start(p)
-    let ends = Job.wait(move job, { => () })
+    let others: Vec<Change> = []
+    let ends = Job.wait(move job, mut others, { => false })
     if started is .Err(e) { fail e }
-    ends[0]
+    match ends[0] { .Ended { status } => status, _ => .Unknown }
 }
 
 test "run returns codes and signals" {

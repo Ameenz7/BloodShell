@@ -59,7 +59,16 @@ test "redirects" {
 
 test "statements, environment and comments" {
     expect("a && b || c; d", "[a] && [b] || [c]; [d]")
-    expect("a; d & e", "error 5: running in the background with `&` is not supported yet")
+    expect("a; d & e", "[a]; [d] &; [e]")
+    expect("a && b | c & f(1) &\nd &", "[a] && [b] | [c] &; f(1) &; [d] &")
+    expect("if a { b & }", "if a { [b] & }")
+    expect("echo $$(a & b)", "[echo][$$([a] &; [b])]")
+    expect("a & ; b", "error 4: unexpected `;`")
+    expect("a & & b", "error 4: unexpected `&`")
+    expect("& a", "error 0: unexpected `&`")
+    expect("a & && b", "error 4: unexpected `&&`")
+    expect("if a { b } & c", "error 11: only a command or a call can run in the background with `&`")
+    expect("let r = try a &", "error 14: only a command or a call can run in the background with `&`")
     expect("A=1 B='x y' C= run A=2", "A=[1] B=[\"x y\"] C=[] [run][A=2]")
     expect("# note\n\na # b\n\r\nc#d\r\n", "[a]; [c#d]")
     expect("a |\n b &&\n\n c", "[a] | [b] && [c]")

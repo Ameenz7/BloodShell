@@ -157,7 +157,10 @@ fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdi
     let s = Session {
         sh, line: editor.Line.new(entries), screen: editor.Screen.new(80, 24), keys: editor.Keys.new(), coloured,
     }
+    // Whether the last line was a warning about leaving paused jobs.
+    let warned = false
     while true {
+        s.sh.report_jobs()
         let entry: Entry = .End
         if s.sh.modes is .Some(normal) {
             if plain { entry = s.read_plain(terminal)? } else {
@@ -167,11 +170,11 @@ fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdi
                 entry = s.read(terminal)?
             }
         }
+        let leaving = false
         match entry {
-            .End => break,
+            .End => leaving = true,
             .Interrupted => s.sh.status = 130,
             .Text { text } => {
-                platform.forget_stop()
                 if s.line.remember(text) {
                     if path is .Some(p) {
                         if (try save_entry(p, text)) is .Err(e) {
@@ -180,9 +183,13 @@ fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdi
                         }
                     }
                 }
-                if runtime.run_source(mut s.sh, "input", std.bytes.of_str(text)) == .Exit { break }
+                if runtime.run_source(mut s.sh, "input", std.bytes.of_str(text)) == .Exit { leaving = true }
             }
         }
+        // Without a terminal there is nobody left to answer.
+        if leaving && (warned || !s.sh.has_paused() || platform.terminal_modes() is .None) { break }
+        if leaving { runtime.complain("there are paused jobs; leave again to end them, or see `jobs`") }
+        warned = leaving
     }
     s.sh.status
 }

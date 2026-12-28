@@ -1,7 +1,7 @@
 # BloodShell
 
 A Unix-style shell written in [Blood](https://blood-lang.org/). It is young: it runs programs,
-pipelines and scripts, but has no job control or configuration file yet.
+pipelines and scripts and has job control, but no configuration file yet.
 
 ```console
 $ build/bsh
@@ -14,7 +14,7 @@ failed with 1
 ~/src $ ls /usr/bin | grep zip | wc -l > count.txt 2>/dev/null
 ```
 
-It has `cd`, `echo`, `exit`, `export`, `pwd` and `unset`, pipes, redirects, `&&`, `||` and
+It has `cd`, `echo`, `exit`, `export`, `pwd`, `unset`, and `jobs`, `fg`, `bg`, `wait` and `kill %1`, pipes, redirects, `&&`, `||` and
 `;`, quoting, `$NAME`, `~`, and
 the wildcards `*`, `?` and `[...]`. Ctrl-C stops the running program, not the shell.
 
@@ -34,11 +34,26 @@ Pasted text never runs until you press Enter.
 
 | Variable | Meaning |
 |---|---|
-| `BSH_PROMPT` | the prompt, such as `'{green}{dir}{reset} {status}$ '`. Colours: `red green yellow blue magenta cyan bold dim` |
+| `BSH_PROMPT` | the prompt, such as `'{green}{dir}{reset} {status}$ '`. Colours: `red green yellow blue magenta cyan bold dim`. `{status}` shows a failed command's number, such as `[1]` |
 | `BSH_HISTORY` | the history file; empty for none. Normally `~/.local/state/bsh/history`, readable only by you |
 | `NO_COLOR` | turns colours off |
 
 A command that starts with a space is not saved. Settings last for the session: `export` them before starting `bsh`.
+
+Programs can run in the background or be paused:
+
+| | |
+|---|---|
+| `make &` | runs it in the background; its end is reported before the next prompt |
+| Ctrl-Z | pauses the running program and returns to the prompt |
+| `jobs` | lists what is paused or in the background |
+| `fg`, `fg %2` | brings back the job paused last, or job 2 |
+| `bg`, `bg %2` | lets a paused job go on in the background |
+| `wait`, `wait %2` | waits for all jobs, or for job 2 |
+| `kill %2`, `kill -INT %2` | ends job 2, or sends it another signal |
+
+Ctrl-Z also drops the rest of the line, or the loop, that the program was in. Leaving the shell with paused jobs
+takes a second `exit`; they are then ended.
 
 Scripts have variables, conditions, loops and functions, and stop when a command fails:
 
@@ -84,11 +99,12 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 
 ## Known limits
 
-- No `&` or here-documents, no fractions, and what a function prints can be piped only through `$(...)`.
+- No here-documents, no fractions, and what a function prints can be piped only through `$(...)`.
 - No configuration file yet, no undo in the editor, and completion does not know the options of programs.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
-- Ctrl-Z resumes the program at once, because there is no `fg` yet.
+- A command inside `$(...)` cannot be paused, as its output is needed. `fg` and `bg` work only at the prompt.
+- In a script, `kill %1` reaches a single program, but not the parts of a pipeline or chain.
 - A pipeline that opens both ends of one FIFO, such as `echo x > p | cat p`, waits forever. Ctrl-C ends it.
 - Wildcards skip file names that are not UTF-8.
 

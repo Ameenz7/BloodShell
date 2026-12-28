@@ -23,6 +23,7 @@ fn show_statement(s: Statement) -> str {
             }
             out
         }
+        .Background { first, rest, at, .. } => "${show_statement(.Chain { first: first.clone(), rest: rest.clone(), at })} &",
         .Let { name, value, .. } => "let $name = ${show_expr(value)}",
         .Set { name, value, .. } => "set $name = ${show_expr(value)}",
         .Function { name, params, body } => {

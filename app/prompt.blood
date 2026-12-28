@@ -1,7 +1,7 @@
 /// What the prompt says and how the line is coloured.
 namespace bsh
 
-const PROMPT: str = "{status}{dir} $$ "
+const PROMPT: str = "{dir} $$ "
 
 /// The prompt from `BSH_PROMPT`. In it, `{dir}` is the directory, `{status}` is `[N] ` after a
 /// failure and nothing otherwise, `{red}`, `{bold}` and so on set colours and `{reset}` ends them.

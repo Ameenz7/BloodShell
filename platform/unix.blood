@@ -55,7 +55,9 @@ pub struct WindowSize { priv rows: u16, priv cols: u16, priv width: u16, priv he
 
 const F_OK: i32 = 0
 const X_OK: i32 = 1
+const WNOHANG: i32 = 1
 const WUNTRACED: i32 = 2
+const WCONTINUED: i32 = 8
 const SIGINT: i32 = 2
 const SIGQUIT: i32 = 3
 const SIGPIPE: i32 = 13
@@ -90,7 +92,7 @@ pub struct Program {
 pub linear struct Terminal {
     /// The process group that had the terminal before.
     priv owner: i32
-    /// Readable when SIGINT or SIGWINCH has come.
+    /// Readable when SIGINT, SIGWINCH or SIGTSTP has come.
     priv signals: i32
 }
 
@@ -112,7 +114,7 @@ pub fn take_terminal() -> Terminal needs { Unix } fails { std.sys.IoError } {
         // A session leader leads its own group already, and is refused.
         let _ = Unix.setpgid(0, 0) catch { std.os.Errno { code } if code == std.os.EPERM => 0, _ => ? }
         let _ = Unix.tcsetpgrp(0, Unix.getpgrp())?
-        Terminal { owner, signals: Unix.signalfd(-1, signal_set([SIGINT, SIGWINCH]), std.os.O_CLOEXEC | std.os.O_NONBLOCK)? }
+        Terminal { owner, signals: Unix.signalfd(-1, signal_set([SIGINT, SIGWINCH, SIGTSTP]), std.os.O_CLOEXEC | std.os.O_NONBLOCK)? }
     } catch {
         std.os.Errno { code } => fail std.sys.io_of(code, "terminal"),
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
@@ -145,9 +147,6 @@ pub fn expect_children() needs { Unix } { let _ = Unix.signal(SIGCHLD, 0) }
 pub fn interrupted(ms: i64) -> bool needs { Unix } {
     take_signal(SIGINT, ms)
 }
-
-/// Forgets a Ctrl-Z typed at the prompt, where it means nothing.
-pub fn forget_stop() needs { Unix } { let _ = take_signal(SIGTSTP, 0) }
 
 /// Waits up to `ms` for a blocked signal, and takes it if it came.
 priv fn take_signal(sig: i32, ms: i64) -> bool needs { Unix } {
@@ -192,9 +191,39 @@ priv fn signal_set(signals: [i32]) -> std.sys.SigSet {
 /// In an interactive shell the job gets the terminal only when all its programs have joined its
 /// process group. Until then Ctrl-C and Ctrl-Z go to the shell, which passes them on in `foreground`;
 /// afterwards they go to every program. So none can miss them.
-pub linear struct Job { priv pids: Vec<i32>, priv mode: Foreground }
+pub linear struct Job {
+    priv pids: Vec<i32>
+    /// Its process group, or 0 before its first program and in a script.
+    priv group: i32
+    priv mode: Foreground
+    priv replace: bool
+}
 
-pub fn Job.new(mode: Foreground) -> Job { Job { pids: [], mode } }
+/// A new job. With `replace`, its only program takes the place of this process.
+pub fn Job.new(mode: Foreground, replace: bool = false) -> Job { Job { pids: [], group: 0, mode, replace } }
+
+/// A job that was released and that the shell now wants to wait for or resume.
+pub fn Job.again(pids: Vec<i32>, group: i32) -> Job { Job { pids: pids.clone(), group, mode: .OwnGroup, replace: false } }
+
+pub fn Job.pids(job: Job) -> Vec<i32> { job.pids.clone() }
+
+pub fn Job.group(job: Job) -> i32 { job.group }
+
+/// Lets the job go on by itself. Gives its processes and its group. `changes` tells what becomes of them.
+pub fn Job.release(move job: Job) -> (Vec<i32>, i32) {
+    let Job { pids, group, .. } = move job
+    (pids, group)
+}
+
+priv fn Job.add(mut job: Job, pid: i32) needs { Unix } {
+    if job.mode == .OwnGroup {
+        if job.group == 0 { job.group = pid }
+        // Both sides do this, so that it is done whichever runs first. It fails if the program is
+        // running already, having done it itself.
+        let _ = Unix.setpgid(pid, job.group) ?? 0
+    }
+    job.pids.push(pid)
+}
 
 /// Starts `p` in this job. If it turns out not to be a program, that is reported on its own stderr
 /// and is its status, as it is running already.
@@ -214,39 +243,36 @@ pub fn Job.start(mut job: Job, p: Program) needs { Unix } fails { LaunchError } 
         for e in p.env.entries_bytes() { env.push(text.add([e.key.view_of(), b"=", e.value.view_of()])?) }
         let argv = text.addresses(args)
         let envp = text.addresses(env)
-        let leader = if job.pids.len() > 0 { job.pids[0] } else { 0 }
-        let pid = Unix.fork()?
+        let pid = if job.replace { 0 } else { Unix.fork()? }
         if pid == 0 {
             // The path is first in `text`.
-            let error = become(job.mode, leader, p.fds, text.bytes.view_of(), argv, envp)
+            let error = become(job.mode, job.group, p.fds, text.bytes.view_of(), argv, envp)
             let failure = launch_error(error, name)
             let status = failure.to_code().to_i32()
             write_all(2, std.bytes.of_str("bsh: ${failure.message()}\n")) ?? ()
             Unix._exit(status)
         }
-        // Both sides do this, so that it is done whichever runs first. It fails if the program
-        // is running already, having done it itself.
-        if job.mode == .OwnGroup { let _ = Unix.setpgid(pid, if leader == 0 { pid } else { leader }) ?? 0 }
-        job.pids.push(pid)
+        job.add(pid)
     } catch {
         std.os.Errno { code } => fail launch_error(std.sys.io_of(code, name), name),
         std.Malformed { .. } => fail LaunchError.Os { program: name, message: "contains a NUL byte" },
     }
 }
 
-/// Makes a copy of the shell itself in this job, with its output going to `output`. True in the
-/// copy, which must end with `leave`. Programs it starts stay in its process group.
-pub fn Job.copy_shell(mut job: Job, output: i32) -> bool needs { Unix } fails { std.sys.IoError } {
+/// Makes a copy of the shell itself in this job, with these descriptors as its input and output;
+/// negative for the shell's own. True in the copy, which must end with `leave`. Programs it starts stay
+/// in its process group.
+pub fn Job.copy_shell(mut job: Job, input: i32, output: i32) -> bool needs { Unix } fails { std.sys.IoError } {
     try {
         let pid = Unix.fork()?
         if pid == 0 {
             join(job.mode, 0)?
-            let _ = Unix.dup2(output, 1)?
+            if input >= 0 { let _ = Unix.dup2(input, 0)? }
+            if output >= 0 { let _ = Unix.dup2(output, 1)? }
             accept_signals(job.mode)
             return true
         }
-        if job.mode == .OwnGroup { let _ = Unix.setpgid(pid, pid) ?? 0 }
-        job.pids.push(pid)
+        job.add(pid)
         false
     } catch { std.os.Errno { code } => fail std.sys.io_of(code, "copy of the shell") }
 }
@@ -281,48 +307,101 @@ priv fn become(mode: Foreground, leader: i32, fds: [i32; 10], path: [u8], argv: 
 /// Gives the job the terminal, once everything has been started.
 pub fn Job.foreground(job: Job) needs { Unix } {
     if job.mode != .OwnGroup || job.pids.len() == 0 { return }
-    let _ = Unix.tcsetpgrp(0, job.pids[0]) ?? 0
-    for sig in [SIGINT, SIGTSTP] { if take_signal(sig, 0) { let _ = Unix.kill(-job.pids[0], sig) } }
+    let _ = Unix.tcsetpgrp(0, job.group) ?? 0
+    for sig in [SIGINT, SIGTSTP] { if take_signal(sig, 0) { let _ = Unix.kill(-job.group, sig) } }
 }
 
-/// Waits until any child ends or stops: its pid and status. None if there are no children.
-priv fn wait_change() -> Option<(i32, i32)> needs { Unix } {
-    let status = std.sys.SpawnStatus { value: 0 }
+/// Lets a paused job go on.
+pub fn Job.resume(job: Job) needs { Unix } { resume(job.group, job.pids) }
+
+priv fn resume(group: i32, pids: Vec<i32>) needs { Unix } {
+    let _ = Unix.kill(-group, SIGCONT)
+    // A program may have made a group of its own, as shells do.
+    for pid in pids { let _ = Unix.kill(pid, SIGCONT) }
+}
+
+/// Sends a signal to a process, or to a group if `to` is negative. False if there is none.
+pub fn send(to: i32, signal: i32) -> bool needs { Unix } { Unix.kill(to, signal) == 0 }
+
+/// What a child process is doing.
+@derive(Copy, Eq)
+pub enum State {
+    Running
+    Paused { signal: i32 }
+    Ended { status: ExitStatus }
+}
+
+/// A child whose state is different now.
+@derive(Copy, Eq)
+pub struct Change { pub pid: i32, pub state: State }
+
+/// Waits until a child changes, or only looks if one has. None if not, or if there are no children.
+priv fn next_change(block: bool) -> Option<Change> needs { Unix } {
+    let raw = std.sys.SpawnStatus { value: 0 }
     while true {
-        match try Unix.wait(-1, mut status, WUNTRACED) {
-            .Ok(pid) => return .Some((pid, status.value)),
+        match try Unix.wait(-1, mut raw, WUNTRACED | WCONTINUED | if block { 0 } else { WNOHANG }) {
+            .Ok(pid) => {
+                if pid == 0 { return .None }
+                let high = (raw.value >> 8) & 255
+                let low = raw.value & 255
+                let state: State = if raw.value & 0xffff == 0xffff { .Running } else if low == 127 { .Paused { signal: high } }
+                    else if low & 127 == 0 { .Ended { status: .Code(high.to_u8()) } }
+                    else { .Ended { status: .Signal((low & 127).to_u8()) } }
+                return .Some(Change { pid, state })
+            }
             .Err(e) => if e.code != std.os.EINTR { return .None },
         }
     }
     .None
 }
 
-/// Waits for every program and returns how each ended, in the order they were started. Then the
-/// shell has the terminal again.
+/// Every change of a child since the last call. With `block` it waits until there is at least one; then
+/// none means that there are no children.
+pub fn changes(block: bool) -> Vec<Change> needs { Unix } {
+    let out: Vec<Change> = []
+    while next_change(block && out.len() == 0) is .Some(c) { out.push(c) }
+    out
+}
+
+/// Waits until every program of the job has ended and gives their states, in the order they were
+/// started. Then the shell has the terminal again. Changes of other children are added to `others`.
 ///
-/// `on_stop` is called if the user stops the job with Ctrl-Z. It is then resumed, because there is
-/// no `fg` yet and it would otherwise be lost.
-pub fn Job.wait(move job: Job, on_stop: () -> ()) -> Vec<ExitStatus> needs { Unix } {
-    let Job { pids, mode } = move job
-    let out = Vec.filled<ExitStatus>(pids.len(), .Unknown)
-    let running = pids.len()
-    // All at once: a stopped program may be what an earlier one is waiting for.
-    while running > 0 {
-        let .Some((pid, status)) = wait_change() else { break }
-        // A child from before this program became `bsh` is not ours to report.
-        let .Ok(i) = try pids.index_of(pid) else { continue }
-        if status & 255 != 127 {
-            let sig = status & 127
-            out[i] = if sig == 0 { .Code(((status >> 8) & 255).to_u8()) } else { .Signal(sig.to_u8()) }
-            running -= 1
-        } else if mode == .OwnGroup {
-            let why = (status >> 8) & 255
-            // A program that used the terminal before `foreground` was stopped for it; now it may.
-            if why == SIGTTIN || why == SIGTTOU { let _ = Unix.tcsetpgrp(0, pids[0]) ?? 0 } else { on_stop() }
-            let _ = Unix.kill(-pids[0], SIGCONT)
-            // It may have made a group of its own, as shells do.
-            let _ = Unix.kill(pid, SIGCONT)
+/// When Ctrl-Z has paused all that is left, `may_pause` is asked. If it says yes the waiting ends, and
+/// else the job is resumed.
+pub fn Job.wait(move job: Job, mut others: Vec<Change>, may_pause: () -> bool) -> Vec<State> needs { Unix } {
+    let Job { pids, group, mode, .. } = move job
+    let out = Vec.filled<State>(pids.len(), .Running)
+    // All at once: a paused program may be what an earlier one is waiting for.
+    while true {
+        let running = false
+        let paused = false
+        for s in out {
+            if s is .Running { running = true }
+            if s is .Paused { .. } { paused = true }
         }
+        if !running && !paused { break }
+        if !running {
+            if may_pause() { break }
+            for i in 0..out.len() { if out[i] is .Paused { .. } { out[i] = .Running } }
+            resume(group, pids)
+        }
+        let .Some(c) = next_change(true) else {
+            // Someone else has collected them.
+            for i in 0..out.len() { if out[i] is .Running { out[i] = .Ended { status: .Unknown } } }
+            break
+        }
+        let .Ok(i) = try pids.index_of(c.pid) else { others.push(c); continue }
+        if c.state is .Paused { signal } {
+            // In a script the shell is paused together with its programs.
+            if mode != .OwnGroup { continue }
+            if signal == SIGTTIN || signal == SIGTTOU {
+                // It used the terminal before `foreground` gave it to the job. Now it may.
+                let _ = Unix.tcsetpgrp(0, group) ?? 0
+                resume(group, [c.pid])
+                continue
+            }
+        }
+        out[i] = c.state
     }
     if mode == .OwnGroup && pids.len() > 0 {
         // Fails only if the terminal has gone, which the next read reports.

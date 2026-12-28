@@ -40,6 +40,18 @@ program that reads the terminal too early is stopped by the kernel, given the te
 program exists, so nothing that can wait does so with half a pipeline running. The price: a pipeline
 cannot open both ends of one FIFO, as in `echo x > p | cat p`.
 
+**A background command runs in a copy of the shell**, also a single one, which the program then replaces. So a slow
+`$(...)` or a FIFO in it never holds up the prompt, and pipelines, chains and calls need no different treatment.
+At a prompt each job has its own process group. In a script they stay in that of the script, so that Ctrl-C and Ctrl-Z
+reach all of it.
+
+**Each paused job keeps its terminal settings**, and gets them back with `fg`. The shell has its own.
+
+**Children are collected in one place**, `next_change`. Waiting for one job can bring news of another, which goes to
+the list in `runtime/jobs.blood`. Jobs are reported only before a prompt, never in the middle of a line.
+
+**Ctrl-Z while editing is dropped when it comes**, not when a command starts. One typed just after Enter is for the command.
+
 **Programs are started with `fork` and `execve`.** `posix_spawn` returns only when the program is running,
 so a Ctrl-Z that stopped the new process earlier hung the shell for good. `bsh` has one thread, so
 `fork` is safe.

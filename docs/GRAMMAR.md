@@ -19,7 +19,7 @@ input is structured **(later)**. The parser doesn't decide this; the runtime doe
 ## Statements
 
 ```text
-script    = { statement ( ";" | newline ) }
+script    = { statement ( ";" | newline ) | chain "&" }
 statement = chain | "let" name "=" expr | "set" name "=" expr
           | "if" expr block { "else" "if" expr block } [ "else" block ]
           | "for" name "in" expr block | "while" expr block | "break" | "continue"
@@ -65,6 +65,7 @@ redirect  = [digit] ( "<" | ">" | ">>" ) word
 - Redirects may appear anywhere in a command and apply left to right. Each names one file. They also
   apply to the shell's own messages about the command: `nope 2>/dev/null` is silent.
 - A pipeline's status is that of the last command that failed, or 0.
+- `&` puts the whole chain before it in the background: `a && b &` runs both there, one after the other.
 - A line may end after `|`, `&&` or `||`. The next line may also begin with `|`, in scripts; at a
   prompt, the first line has already run.
 - `#` at the start of a word begins a comment.
@@ -92,5 +93,5 @@ after `=` in `export`, is the home directory. Neither happens in the text of a v
 
 ## Not supported
 
-These are errors, not silent differences: `&` in the background **(later)**, backticks (use `$(...)`), `$((...))`, `${name:-x}`, `$1` and
+These are errors, not silent differences: backticks (use `$(...)`), `$((...))`, `${name:-x}`, `$1` and
 `$@`, `<<`, `<<<`, `<(...)`, `>|`, `( ... )` subshells, `!` before a command, and file descriptors above 9.

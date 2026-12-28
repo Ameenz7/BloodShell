@@ -50,11 +50,15 @@ fn Parser.script(mut p: Parser, src: [u8]) -> Script fails { ParseError } {
     loop {
         p.skip_newlines(src)?
         if p.tok is .End | .Close || p.ends_block() { break }
-        statements.push(p.statement(src)?)
+        let st = p.statement(src)?
+        // An `&` has ended it already.
+        let ended = st is .Background { .. }
+        statements.push(st)
+        if ended { continue }
         match p.tok {
             .Semicolon => p.advance(src)?,
             .Newline | .End | .Close => {}
-            .Ampersand => fail .Syntax { at: p.at, message: "running in the background with `&` is not supported yet" },
+            .Ampersand => fail .Syntax { at: p.at, message: "only a command or a call can run in the background with `&`" },
             _ => if !p.ends_block() { p.unexpected()? },
         }
     }
@@ -72,6 +76,11 @@ fn Parser.statement(mut p: Parser, src: [u8]) -> Statement fails { ParseError } 
         p.advance(src)?
         p.skip_newlines(src)?
         rest.push(Chained { joiner, step: p.step(src)? })
+    }
+    if p.tok is .Ampersand {
+        let end = p.at
+        p.advance(src)?
+        return .Background { first, rest, at, end }
     }
     .Chain { first, rest, at }
 }
@@ -102,7 +111,7 @@ fn Parser.pipeline(mut p: Parser, src: [u8]) -> Pipeline fails { ParseError } {
         p.skip_newlines(src)?
         commands.push(p.command(src, true)?)
     }
-    Pipeline { commands }
+    Pipeline { commands, end: p.at }
 }
 
 fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { ParseError } {

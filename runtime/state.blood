@@ -15,6 +15,10 @@ pub struct Shell {
     /// What is running and what defined the functions, for messages. `source` is the current one.
     sources: Vec<Source> = []
     source: u64 = 0
+    /// What runs in the background or is paused, oldest first.
+    jobs: Vec<Background> = []
+    /// Whether the next program is the last thing this process does.
+    replace: bool = false
     /// How many blocks and expressions are being evaluated inside each other.
     depth: u64 = 0
     /// Where the command failed that is ending the script, until that has been reported.
