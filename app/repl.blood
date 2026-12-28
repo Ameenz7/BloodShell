@@ -1,0 +1,75 @@
+/// The interactive prompt. The terminal does the line editing until M4.
+namespace bsh
+
+enum Input { Line { text: std.bytes.Bytes }, Interrupted, End }
+
+/// Waits for a line or Ctrl-C.
+fn read_line(mut poller: std.sys.Poller, signals: std.sys.SignalWatcher) -> Input
+    needs { std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    let ready: Vec<std.sys.PollEvent> = []
+    while true {
+        let _ = std.sys.Poll.wait(mut poller, mut ready, .None)?
+        // Ctrl-C has already discarded what was typed, so it goes first.
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { return .Interrupted }
+        for e in ready {
+            if e.token.raw != 0 { continue }
+            let n = std.sys.Stdio.read_in(mut line)?
+            if n == 0 { return if line.is_empty() { .End } else { .Line { text: line } } }
+            if line.view_of()[line.len() - 1] == '\n' { return .Line { text: line } }
+        }
+    }
+    .End
+}
+
+/// `~/src $ `, with the last status in front if it was a failure.
+fn prompt(sh: runtime.Shell) -> str needs { platform.Unix } {
+    let dir = match platform.directory() {
+        .Some(d) => std.text.from_utf8_lossy(d.view_of()),
+        .None => "(deleted)",
+    }
+    let home = sh.env.get("HOME") ?? ""
+    if home.len() > 1 && (dir == home || dir.starts_with("$home/")) { dir = "~${dir[home.len()..dir.len()]}" }
+    if sh.status == 0 { "$dir $$ " } else { "[${sh.status}] $dir $$ " }
+}
+
+/// Runs the prompt until `exit` or Ctrl-D, and returns the exit status.
+fn interact() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Poll, platform.Unix, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    platform.take_terminal()?
+    let signals = std.sys.Signals.open([.Int])?
+    defer { let _ = try std.sys.SignalWatcher.close(move signals) }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    }
+    let sh = runtime.Shell.new(std.sys.Env.snapshot(), .OwnGroup)
+    let src = std.bytes.Bytes.new()
+    while true {
+        std.sys.Stdio.write_err_bytes(if src.is_empty() { prompt(sh) } else { "> " })?
+        match read_line(mut poller, signals)? {
+            .Interrupted => {
+                std.sys.Stdio.eprintln("")
+                src.clear()
+                sh.status = 130
+                continue
+            }
+            .End => {
+                std.sys.Stdio.eprintln("")
+                if src.is_empty() { break }
+                // Ctrl-D in an unfinished command reports what was missing.
+                let _ = runtime.run_source(mut sh, "input", src.view_of())
+                src.clear()
+                continue
+            }
+            .Line { text } => src.push_bytes(text.view_of()),
+        }
+        if (try frontend.parse(src.view_of())) is .Err(.Incomplete { .. }) { continue }
+        if runtime.run_source(mut sh, "input", src.view_of()) == .Exit { break }
+        src.clear()
+    }
+    sh.status
+}

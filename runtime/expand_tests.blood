@@ -1,0 +1,77 @@
+namespace runtime
+
+priv fn shell() -> Shell fails { std.Malformed } {
+    Shell { env: std.sys.EnvMap.from([("HOME", "/home/u"), ("two", "a  b"), ("star", "*")])?, mode: .Shared, status: 7 }
+}
+
+/// The arguments `src` gives, each in brackets, or the error.
+priv fn args(src: str) -> str needs { std.sys.Fs } {
+    try {
+        let c = frontend.parse(src)?.statements[0].first.commands[0]
+        let out: Vec<std.bytes.Bytes> = []
+        for w in c.words { expand(shell()?, w, shown(out.get_cloned(0) ?? std.bytes.Bytes.new()) == "export", mut out)? }
+        let text = ""
+        for a in out { text.push("[${shown(a)}]") }
+        text
+    } catch {
+        ExpandError { message } => message,
+        frontend.ParseError.Incomplete { .. } | frontend.ParseError.Syntax { .. } => "parse error",
+        std.Malformed { .. } => "malformed",
+    }
+}
+
+priv fn expect(src: str, want: str) needs { std.sys.Fs, std.test.Asserts } { std.test.assert_eq(src, args(src), want) }
+
+test "variables are one argument each and are not expanded again" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("file", b"")?
+        expect(r"a $two x$two$? '$two'", r"[a][a  b][xa  b7][$two]")
+        expect(r#"a "$two" $star "" "#, "[a][a  b][*][]")
+        expect(r"a $none", r"`$none` is not set")
+    }
+}
+
+test "tilde" {
+    provide { std.sys.MemFs } {
+        expect("a ~ ~/x '~' \\~ x~ ~u a=~/x", "[a][/home/u][/home/u/x][~][~][x~][~u][a=~/x]")
+        expect("export P=~/bin Q=~", "[export][P=/home/u/bin][Q=/home/u]")
+    }
+}
+
+test "wildcards list matching files in order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/sub")?
+        std.sys.Fs.make_dir_all("/d/tub")?
+        for f in ["/d/b.o", "/d/a.o", "/d/a b.c", "/d/.hidden", "/d/é.x", "/d/sub/1.o", "/d/tub/2.o"] { std.sys.Fs.write(f, b"")? }
+        expect("a /d/*.o", "[a][/d/a.o][/d/b.o]")
+        expect("a /d/*.c", "[a][/d/a b.c]")
+        expect("a /d/*/*.o", "[a][/d/sub/1.o][/d/tub/2.o]")
+        expect("a /d/*/", "[a][/d/sub/][/d/tub/]")
+        expect("a /*/sub/1.o", "[a][/d/sub/1.o]")
+        expect("a /d/.h*", "[a][/d/.hidden]")
+        expect("a /d/?.x", "[a][/d/é.x]")
+        expect("a /d/[ab].o /d/[!a].o", "[a][/d/a.o][/d/b.o][/d/b.o]")
+        expect("a /d/'*'.o /d/\\*.o", "[a][/d/*.o][/d/*.o]")
+        expect("a /d/*.none x?y a[1", "[a][/d/*.none][x?y][a[1]")
+        expect("export /d/*.o", "[export][/d/*.o]")
+    }
+}
+
+/// Matches with every special character of `p` unquoted.
+priv fn all_wild(p: str, name: str) -> bool {
+    matches(std.bytes.of_str(p), Vec.filled<bool>(p.len(), true), std.bytes.of_str(name))
+}
+
+test "matching backtracks, and stays fast on hostile patterns" {
+    assert all_wild("*ab*c", "xaabbc")
+    assert !all_wild("*ab", "abx")
+    assert all_wild("**", "")
+    assert all_wild("[a-c]x", "bx")
+    assert !all_wild("[a-c]x", "dx")
+    assert all_wild("[]]", "]")
+    let pat = ""
+    let name = ""
+    for _ in 0..200 { pat.push("*a"); name.push("a") }
+    pat.push("b")
+    assert !all_wild(pat, name)
+}

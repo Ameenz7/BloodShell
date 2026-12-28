@@ -1,0 +1,31 @@
+namespace integration
+
+/// Reads until `needle` arrives, for at most ten seconds of silence.
+priv fn read_until(mut p: pty.Pty, mut seen: std.bytes.Bytes, needle: str)
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    while !std.text.from_utf8_lossy(seen.view_of()).contains(needle) {
+        if p.read_within(mut seen, std.time.seconds(10))? == 0 { return }
+    }
+}
+
+@tag("integration")
+@target(os: "linux")
+test "a job can be stopped, resumed and interrupted from the terminal" {
+    provide { std.sys.SystemEnv, pty.PtySys, std.os.Libc } {
+        let bin = std.sys.Env.var("JOBCTL_BIN") ?? "JOBCTL_BIN-is-not-set-use-check.sh"
+        let p = pty.Pty.spawn(bin, [], pty.SpawnOptions.new(pty.WinSize.new(24, 80)))?
+        let seen = std.bytes.Bytes.new()
+        let _ = try read_until(mut p, mut seen, "press ctrl-c")
+        let _ = try p.write_all([3u8])
+        let _ = try read_until(mut p, mut seen, "shell survived")
+        let status = pty.Pty.kill_and_close(move p)
+        let text = std.text.from_utf8_lossy(seen.view_of())
+        assert text.contains("foreground is job: true")
+        assert text.contains("stopped: true")
+        assert text.contains("foreground is shell: true")
+        assert text.contains("resumed exit: 5")
+        assert text.contains("job killed by signal: 2")
+        assert text.contains("shell survived")
+        let _ = status
+    }
+}

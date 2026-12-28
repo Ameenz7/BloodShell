@@ -1,0 +1,126 @@
+/// Sources use raw strings, so `$` and `\` are what the shell would see.
+namespace frontend
+
+/// The tree of `src`, or `error AT: MESSAGE` / `incomplete AT: MESSAGE`.
+priv fn tree(src: str) -> str {
+    match try parse(src) {
+        .Ok(s) => show(s),
+        .Err(e) => if e is .Incomplete { .. } { "incomplete ${e.at()}: ${e.message()}" } else { "error ${e.at()}: ${e.message()}" },
+    }
+}
+
+priv fn expect(src: str, want: str) needs { std.test.Asserts } { std.test.assert_eq(src, tree(src), want) }
+
+test "existing commands" {
+    expect("git status", "[git][status]")
+    expect("nmap -sV localhost", "[nmap][-sV][localhost]")
+    expect("curl https://example.com/?a=1#top", "[curl][https://example.com/?a=1#top]")
+    expect("cat access.log | grep ERROR | sort", "[cat][access.log] | [grep][ERROR] | [sort]")
+    expect(r"find . -name '*.o' -exec rm {} \;", r#"[find][.][-name]["*.o"][-exec][rm][{}][";"]"#)
+    expect("git show HEAD^{} stash@{0}", "[git][show][HEAD^{}][stash@{0}]")
+    expect("dd if=/dev/zero of=x", "[dd][if=/dev/zero][of=x]")
+    expect("echo if let where", "[echo][if][let][where]")
+}
+
+test "quoting and escaping" {
+    expect(r#"echo 'a  $x \n' "b  c""#, r#"[echo]["a  $x \n"]["b  c"]"#)
+    expect(r#"echo a'b'"c"d"#, r#"[echo][a"b""c"d]"#)
+    expect(r#"echo '' """#, r#"[echo][""][""]"#)
+    expect(r"echo a\ b \* \$x", r#"[echo][a" "b]["*"]["$"x]"#)
+    expect(r#"echo "\$x \"q\" \\ \n""#, r#"[echo]["$x "q" \ \n"]"#)
+    expect("echo a\\\nb \\\n c", "[echo][ab][c]")
+    expect("echo 'a\nb'", "[echo][\"a\nb\"]")
+    expect("echo a|cat;echo b&", "[echo][a] | [cat]; [echo][b] &")
+}
+
+test "variables and command output" {
+    expect(r#"echo $x ${x}y "$x-" $? $ a$"#, r#"[echo][${x}][${x}y]["${x}""-"][${?}][$][a$]"#)
+    expect(r#"echo $(ls | wc) "n: $(echo ")")""#, r#"[echo][$([ls] | [wc])]["n: ""$([echo][")"])"]"#)
+    expect(r"echo $(echo $(pwd))", "[echo][$([echo][$([pwd])])]")
+    expect(r"echo $()", "[echo][$()]")
+    expect(r"$EDITOR f", r"[${EDITOR}][f]")
+}
+
+test "redirects" {
+    expect("a <in >out 2>>err", "[a] 0<[in] 1>[out] 2>>[err]")
+    expect("a >all 2>&1 b", "[a][b] 1>[all] 2>&1")
+    expect("a >&2 | b &>x &>>y", "[a] 1>&2 | [b] &>[x] &>>[y]")
+    expect("echo 2 >f", "[echo][2] 1>[f]")
+    expect("echo x2>f", "[echo][x2] 1>[f]")
+    expect(">out a", "[a] 1>[out]")
+}
+
+test "statements, environment and comments" {
+    expect("a && b || c; d & e", "[a] && [b] || [c]; [d] &; [e]")
+    expect("A=1 B='x y' C= run A=2", "A=[1] B=[\"x y\"] C=[] [run][A=2]")
+    expect("# note\n\na # b\n\r\nc#d\r\n", "[a]; [c#d]")
+    expect("a |\n b &&\n\n c", "[a] | [b] && [c]")
+    expect("a\n  # why\n  | b\n| c\nd", "[a] | [b] | [c]; [d]")
+    expect("", "")
+    expect("a\n|| b", "error 2: unexpected `||`")
+}
+
+test "unfinished input says so, so a prompt can ask for more" {
+    expect("echo 'a", "incomplete 5: expected a closing `'`")
+    expect("echo \"a", "incomplete 5: expected a closing `\"`")
+    expect(r"echo $(ls", "incomplete 5: expected a closing `)`")
+    expect(r"echo $(ls |", "incomplete 11: expected a command")
+    expect("echo $${x", "incomplete 5: expected a closing `}`")
+    expect("a |", "incomplete 3: expected a command")
+    expect("a &&\n", "incomplete 5: expected a command")
+    expect("a >", "incomplete 3: expected a redirect target")
+    expect("echo \\", "incomplete 5: expected a character after `\\`")
+}
+
+test "mistakes and unsupported syntax are errors" {
+    for src in ["| a", "a | | b", "a ;; b", "a & ; b", ")", "a )", "(a)", "a (b)", "a > > b", "> f", "a 2>&x",
+        "a 10>f", "a <<E", "a <(b)", "a >|f", "a |& b", "a <>f", "echo `ls`", "echo \"`ls`\"", "echo $$((1))",
+        "echo $${x:-y}", "echo $$1", "echo $$@", "! a", "A=1", "a \0"] {
+        let got = tree(src)
+        std.test.assert_eq(src, if got.starts_with("error ") { "error" } else { got }, "error")
+    }
+}
+
+test "code is refused, not run as a program" {
+    expect("deploy(app)", "error 0: function calls are not supported yet")
+    expect("let x = 1", "error 0: `let` is not supported yet")
+    expect("a; if b", "error 3: `if` is not supported yet")
+    expect("ps | where cpu > 5", "error 5: `where` is not supported yet")
+    expect("where git", "[where][git]")
+    expect(r#""if" x"#, r#"["if"][x]"#)
+}
+
+test "words keep bytes that are not UTF-8" {
+    let s = parse([101, 32, 255, 254])?
+    match s.statements[0].first.commands[0].words[1].parts[0] {
+        .Text { bytes, .. } => { assert bytes.len() == 2; assert bytes[0] == 255 }
+        _ => assert false,
+    }
+}
+
+test "deep nesting is refused" {
+    let src = ""
+    for _ in 0..10000 { src.push("$$(") }
+    assert tree(src).contains("nested too deeply")
+}
+
+/// Any input must give a tree or an error inside the source, never a trap.
+test "random input never traps" (seed: u64) {
+    let alphabet = std.bytes.of_str("ab1= \t\n\r|&;<>()$${}'\"\\`#?!~*")
+    let x = seed * 7919 + 1
+    let trees: u64 = 0
+    let errors: u64 = 0
+    for _ in 0..5000 {
+        let src: Vec<u8> = []
+        for _ in 0..24 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            src.push(alphabet[(x >> 8) % alphabet.len()])
+        }
+        match try parse(src) {
+            .Ok(s) => { let _ = show(s); trees += 1 }
+            .Err(e) => { assert e.at() <= src.len(); errors += 1 }
+        }
+    }
+    assert trees > 0
+    assert errors > 0
+}

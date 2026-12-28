@@ -1,0 +1,135 @@
+/// Commands that run inside the shell. They must: a child process cannot change its parent.
+namespace runtime
+
+/// What to do after a command.
+@derive(Copy, Eq)
+pub enum Flow { Continue, Exit }
+
+fn is_builtin(name: str) -> bool {
+    match name {
+        "cd" => true, "echo" => true, "exit" => true, "export" => true, "pwd" => true, "unset" => true,
+        _ => false,
+    }
+}
+
+fn shown(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+
+/// Runs built-in `name`; `args[0]` is the name. Sets `$?`.
+fn run_builtin(mut sh: Shell, name: str, args: Vec<std.bytes.Bytes>) -> Flow
+    needs { platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    if name == "exit" { return exit(mut sh, args) }
+    sh.status = match name {
+        "cd" => cd(mut sh, args)?,
+        "echo" => echo(args)?,
+        "export" => export(mut sh, args)?,
+        "pwd" => pwd()?,
+        _ => unset(mut sh, args),
+    }
+    .Continue
+}
+
+/// A bad argument leaves the shell open, so that a typo cannot lose a session.
+fn exit(mut sh: Shell, args: Vec<std.bytes.Bytes>) -> Flow needs { std.sys.Stdio } {
+    if args.len() == 1 { return .Exit }
+    let n = (try std.num.parse_u64(shown(args[1]))).ok() ?? 256
+    if args.len() > 2 || n > 255 {
+        complain("exit: expected one number from 0 to 255")
+        sh.status = 2
+        return .Continue
+    }
+    sh.status = n.to_u8()
+    .Exit
+}
+
+fn write_line(text: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    line.push_bytes(text)
+    line.push_byte('\n')
+    std.sys.Stdio.write_out(line)?
+}
+
+fn pwd() -> u8 needs { platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    match platform.directory() {
+        .Some(dir) => { write_line(dir)?; 0 }
+        .None => { complain("pwd: the current directory no longer exists"); 1 }
+    }
+}
+
+fn echo(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let newline = args.len() < 2 || shown(args[1]) != "-n"
+    let first: u64 = if newline { 1 } else { 2 }
+    let out = std.bytes.Bytes.new()
+    for i in first..args.len() {
+        if i > first { out.push_byte(' ') }
+        out.push_bytes(args[i].view_of())
+    }
+    if newline { out.push_byte('\n') }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+fn cd(mut sh: Shell, args: Vec<std.bytes.Bytes>) -> u8
+    needs { platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() > 2 { complain("cd: too many arguments"); return 2 }
+    let back = args.len() == 2 && shown(args[1]) == "-"
+    let from = if args.len() == 1 { "HOME" } else { "OLDPWD" }
+    let to = if args.len() == 1 || back {
+        let .Some(dir) = sh.env.get_bytes(from) else { complain("cd: $from is not set"); return 1 }
+        dir
+    } else {
+        args[1].clone()
+    }
+    match try platform.change_directory(to.view_of()) {
+        .Err(e) => { complain("cd: ${e.path}: ${e.kind.message()}"); return 1 }
+        .Ok(_) => {}
+    }
+    if sh.env.get_bytes("PWD") is .Some(old) { let _ = sh.set("OLDPWD", old) }
+    if platform.directory() is .Some(now) {
+        let _ = sh.set("PWD", now)
+        if back { write_line(now)? }
+    }
+    0
+}
+
+fn export(mut sh: Shell, args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() == 1 {
+        let out = std.bytes.Bytes.new()
+        for e in sh.env.entries_bytes() {
+            out.push_bytes(e.key.view_of())
+            out.push_byte('=')
+            out.push_bytes(e.value.view_of())
+            out.push_byte('\n')
+        }
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    let status: u8 = 0
+    for i in 1..args.len() {
+        let text = args[i].view_of()
+        let eq = std.bytes.find_byte(text, 0, text.len(), '=')
+        let name = std.text.from_utf8_lossy(text[0..eq])
+        if !frontend.valid_name(text[0..eq]) {
+            complain("export: `$name` is not a valid name")
+            status = 2
+        } else if eq == text.len() {
+            if sh.env.get_bytes(name) is .None { complain("export: write $name=value"); status = 2 }
+        } else if !sh.set(name, text[eq + 1..text.len()]) {
+            complain("export: $name cannot hold that value")
+            status = 2
+        }
+    }
+    status
+}
+
+fn unset(mut sh: Shell, args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio } {
+    let status: u8 = 0
+    for i in 1..args.len() {
+        if frontend.valid_name(args[i].view_of()) {
+            sh.env = sh.env.clone().unset(shown(args[i]))
+        } else {
+            complain("unset: `${shown(args[i])}` is not a valid name")
+            status = 2
+        }
+    }
+    status
+}

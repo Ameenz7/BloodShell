@@ -1,0 +1,109 @@
+/// Drives the built `bsh`. `./check.sh` builds it and sets `BSH_BIN`.
+namespace integration
+
+priv fn bin() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BSH_BIN") ?? "BSH_BIN-is-not-set-use-check.sh"
+}
+
+/// stdout, then stderr, then the status, of `bsh -c src`.
+priv fn script(src: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin())
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, src)
+    let got = std.sys.Process.run_status(cmd)?
+    let code = match got.status { .Code(c) => "$c", .Signal(n) => "signal $n", .Unknown => "?" }
+    "${got.stdout}${got.stderr}$code"
+}
+
+@tag("integration")
+test "scripts run real programs" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        std.test.assert_eq("args", script("printf '[%s]' 'a b' '' '*'")?, "[a b][][*]0")
+        std.test.assert_eq("status", script("sh -c 'exit 3' || echo $$?")?, "3\n0")
+        std.test.assert_eq("signal", script("sh -c 'kill -TERM $$$$'")?, "143")
+        std.test.assert_eq("env", script("A=1 printenv A; export B=2; printenv B; unset B; printenv A B")?, "1\n2\n1")
+        std.test.assert_eq("path", script("export PATH=/nonexistent; ls")?, "bsh: ls: command not found\n127")
+        std.test.assert_eq("cd", script("cd /usr/lib && cd .. && pwd && cd - && printenv PWD OLDPWD")?,
+            "/usr\n/usr/lib\n/usr/lib\n/usr\n0")
+        std.test.assert_eq("exec", script("/etc/passwd")?, "bsh: /etc/passwd: permission denied\n126")
+    }
+}
+
+priv struct Session { priv p: pty.Pty, priv seen: std.bytes.Bytes }
+
+/// Waits until `want` appears after everything already matched, then forgets up to its end.
+priv fn Session.expect(mut s: Session, want: str) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    while true {
+        let text = std.text.from_utf8_lossy(s.seen.view_of())
+        let at = (try text.find(want)).ok()
+        if at is .Some(i) {
+            let rest = std.bytes.of_str(text[i + want.len()..text.len()])
+            s.seen.clear()
+            s.seen.push_bytes(rest)
+            return
+        }
+        if s.p.read_within(mut s.seen, std.time.seconds(10))? == 0 {
+            fail std.sys.io(.UnexpectedEof, "waiting for `$want`, got `$text`")
+        }
+    }
+}
+
+priv fn Session.type_in(mut s: Session, keys: str) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.p.write_all(std.bytes.of_str(keys))?
+}
+
+/// The conversation; the prompt is `/ $ ` because it starts in `/`.
+priv fn converse(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    s.type_in("stty size\n")?
+    s.expect("33 101")?
+    s.expect("/ $$ ")?
+    // Ctrl-C ends the program, not the shell.
+    s.type_in("sh -c 'echo ready; exec sleep 30'\n")?
+    s.expect("ready\r\n")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    // Ctrl-C at the prompt drops the line.
+    s.type_in("echo dropped")?
+    s.expect("echo dropped")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    // An unfinished command continues, and Ctrl-C abandons it.
+    s.type_in("echo 'x\n")?
+    s.expect("> ")?
+    s.type_in("y'\n")?
+    s.expect("x\r\ny\r\n")?
+    s.expect("/ $$ ")?
+    s.type_in("echo 'x\n")?
+    s.expect("> ")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    // Ctrl-Z does not lose the program.
+    s.type_in("sh -c 'echo ready; read x; echo got $$x'\n")?
+    s.expect("ready\r\n")?
+    s.type_in("\x1a")?
+    s.expect("resumed")?
+    s.type_in("it\n")?
+    s.expect("got it")?
+    s.expect("/ $$ ")?
+    s.type_in("sh -c 'exit 9'\n")?
+    s.expect("[9] / $$ ")?
+    // Ctrl-D leaves with the last status.
+    s.type_in("\x04")?
+    while s.p.read_within(mut s.seen, std.time.seconds(10))? > 0 {}
+}
+
+@tag("integration")
+@target(os: "linux")
+test "an interactive session" {
+    provide { std.sys.SystemEnv, pty.PtySys, std.os.Libc } {
+        let options = pty.SpawnOptions.new(pty.WinSize.new(33, 101))
+        options.cwd = "/"
+        let s = Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
+        let result = try converse(mut s)
+        let Session { p, .. } = move s
+        let status = if result is .Ok(_) { pty.Pty.close(move p) } else { pty.Pty.kill_and_close(move p) }
+        if result is .Err(e) { std.test.assert_eq("session", e.path, "") }
+        assert status.code() == .Some(9)
+    }
+}

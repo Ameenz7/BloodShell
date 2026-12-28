@@ -1,0 +1,53 @@
+/// A compact text form of the tree, for tests and `bsh parse`. Each word is in brackets, quoted
+/// text in double quotes: `echo 'a b' | wc -l` is `[echo]["a b"] | [wc][-l]`.
+namespace frontend
+
+pub fn show(s: Script) -> str {
+    let out = ""
+    for i in 0..s.statements.len() {
+        if i > 0 { out.push("; ") }
+        let st = s.statements[i]
+        out.push(show_pipeline(st.first))
+        for c in st.rest {
+            out.push(if c.joiner == .And { " && " } else { " || " })
+            out.push(show_pipeline(c.pipeline))
+        }
+        if st.background { out.push(" &") }
+    }
+    out
+}
+
+fn show_pipeline(p: Pipeline) -> str {
+    let out = ""
+    for i in 0..p.commands.len() {
+        if i > 0 { out.push(" | ") }
+        let c = p.commands[i]
+        for e in c.env { out.push("${e.name}=${show_word(e.value)} ") }
+        for w in c.words { out.push(show_word(w)) }
+        for r in c.redirects { out.push(" ${show_redirect(r)}") }
+    }
+    out
+}
+
+fn show_redirect(r: Redirect) -> str {
+    match r {
+        .Read { fd, path } => "$fd<${show_word(path)}",
+        .Write { fd, path, append } => if append { "$fd>>${show_word(path)}" } else { "$fd>${show_word(path)}" },
+        .Copy { fd, from } => "$fd>&$from",
+        .WriteBoth { path, append } => if append { "&>>${show_word(path)}" } else { "&>${show_word(path)}" },
+    }
+}
+
+fn show_word(w: Word) -> str {
+    let out = "["
+    for p in w.parts {
+        let (text, quoted) = match p {
+            .Text { bytes, quoted } => (std.text.from_utf8_lossy(bytes), quoted),
+            .Var { name, quoted } => ("$${$name}", quoted),
+            .Output { script, quoted } => ("$$(${show(script)})", quoted),
+        }
+        out.push(if quoted { "\"$text\"" } else { text })
+    }
+    out.push("]")
+    out
+}

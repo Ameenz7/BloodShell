@@ -1,0 +1,178 @@
+/// Turns words into the arguments a command receives.
+namespace runtime
+
+/// Why a word has no value.
+pub struct ExpandError { pub message: str }
+
+/// Text in which some bytes are live wildcards: `wild[i]` says whether `*`, `?` or `[` at `i` was
+/// written unquoted.
+struct Pattern { text: std.bytes.Bytes, wild: Vec<bool>, any: bool = false }
+
+fn Pattern.new() -> Pattern { Pattern { text: std.bytes.Bytes.new(), wild: [] } }
+
+fn Pattern.push(mut p: Pattern, bytes: [u8], live: bool) {
+    for b in bytes {
+        let w = live && (b == '*' || b == '?' || b == '[')
+        p.text.push_byte(b)
+        p.wild.push(w)
+        if w { p.any = true }
+    }
+}
+
+/// Where a leading `~` can stand in `bytes`: after `NAME=` for `export`, else at the start.
+fn tilde_at(bytes: [u8], assigning: bool) -> u64 {
+    if !assigning { return 0 }
+    let eq = std.bytes.find_byte(bytes, 0, bytes.len(), '=')
+    if eq < bytes.len() { eq + 1 } else { 0 }
+}
+
+fn build(sh: Shell, w: frontend.Word, assigning: bool) -> Pattern fails { ExpandError } {
+    let out = Pattern.new()
+    for i in 0..w.parts.len() {
+        match w.parts[i] {
+            .Text { bytes, quoted } => {
+                let t = tilde_at(bytes, assigning)
+                let alone = t + 1 == bytes.len() && w.parts.len() == 1
+                if i == 0 && !quoted && t < bytes.len() && bytes[t] == '~'
+                    && (alone || (t + 1 < bytes.len() && bytes[t + 1] == '/')) {
+                    let .Some(home) = sh.env.get_bytes("HOME") else {
+                        fail ExpandError { message: "`~` needs HOME to be set" }
+                    }
+                    out.push(bytes.view_of()[0..t], false)
+                    out.push(home.view_of(), false)
+                    out.push(bytes.view_of()[t + 1..bytes.len()], !assigning)
+                } else {
+                    out.push(bytes, !quoted && !assigning)
+                }
+            }
+            .Var { name, .. } => {
+                if name == "?" {
+                    out.push(std.bytes.of_str("${sh.status}"), false)
+                } else {
+                    let .Some(value) = sh.env.get_bytes(name) else {
+                        fail ExpandError { message: "`$$$name` is not set" }
+                    }
+                    out.push(value.view_of(), false)
+                }
+            }
+            .Output { .. } => fail ExpandError { message: "`$$(...)` is not supported yet" },
+        }
+    }
+    out
+}
+
+/// The value of a word that is always one piece of text, such as `NAME=word`.
+pub fn expand_value(sh: Shell, w: frontend.Word) -> std.bytes.Bytes fails { ExpandError } {
+    let p = build(sh, w, false)?
+    p.text
+}
+
+/// The arguments for `w`: one, or the matching files if it has unquoted wildcards. A pattern that
+/// matches nothing is passed on as written, as in Bash. `assigning` is for `export NAME=~/x`.
+pub fn expand(sh: Shell, w: frontend.Word, assigning: bool, mut out: Vec<std.bytes.Bytes>)
+    needs { std.sys.Fs } fails { ExpandError } {
+    let p = build(sh, w, assigning)?
+    if p.any {
+        let before = out.len()
+        find_files(p, 0, std.bytes.Bytes.new(), mut out)
+        if out.len() > before { return }
+    }
+    out.push(p.text)
+}
+
+/// Adds the files matching `p` from byte `from` on, below `base`.
+fn find_files(p: Pattern, from: u64, move base: std.bytes.Bytes, mut out: Vec<std.bytes.Bytes>) needs { std.sys.Fs } {
+    let text = p.text.view_of()
+    let start = from
+    while start < text.len() && text[start] == '/' { base.push_byte('/'); start += 1 }
+    let end = std.bytes.find_byte(text, start, text.len(), '/')
+    // File names that are not UTF-8 cannot be listed by std 0.0.25.
+    let .Ok(dir) = try std.bytes.to_str(base.view_of()) else { return }
+    let live = false
+    for i in start..end { if p.wild[i] { live = true } }
+    if !live {
+        base.push_bytes(text[start..end])
+        if end < text.len() { find_files(p, end, move base, mut out); return }
+        let .Ok(path) = try std.bytes.to_str(base.view_of()) else { return }
+        if start == end || (std.sys.Fs.exists(path) ?? false) { out.push(move base) }
+        return
+    }
+    let .Ok(entries) = try std.sys.Fs.list(if dir.is_empty() { "." } else { dir }) else { return }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for e in entries {
+        let name = std.bytes.of_str(e.name)
+        if name[0] == '.' && text[start] != '.' { continue }
+        if !matches(text[start..end], p.wild.view_of()[start..end], name) { continue }
+        if end < text.len() && !(e.kind is .Dir | .Symlink) { continue }
+        let next = base.clone()
+        next.push_bytes(name)
+        if end < text.len() { find_files(p, end, move next, mut out) } else { out.push(move next) }
+    }
+}
+
+/// The length of the UTF-8 character at `i`, so that `?` matches a whole one.
+fn char_len(s: [u8], i: u64) -> u64 {
+    let n: u64 = 1
+    if s[i] >= 192 { while i + n < s.len() && s[i + n] >= 128 && s[i + n] < 192 { n += 1 } }
+    n
+}
+
+/// Matches `[...]` at `i` against the byte `c`: the offset after `]`, and whether it matched.
+/// None if there is no `]`, in which case `[` is an ordinary character.
+fn match_set(pat: [u8], i: u64, c: u8) -> Option<(u64, bool)> {
+    let j = i + 1
+    let negated = j < pat.len() && (pat[j] == '!' || pat[j] == '^')
+    if negated { j += 1 }
+    let first = j
+    let hit = false
+    while j < pat.len() && (pat[j] != ']' || j == first) {
+        if j + 2 < pat.len() && pat[j + 1] == '-' && pat[j + 2] != ']' {
+            if pat[j] <= c && c <= pat[j + 2] { hit = true }
+            j += 3
+        } else {
+            if pat[j] == c { hit = true }
+            j += 1
+        }
+    }
+    if j >= pat.len() { return .None }
+    .Some((j + 1, hit != negated))
+}
+
+/// Whether the whole of `name` matches. After a mismatch it goes back only to the last `*`, so
+/// the time is at most the product of the lengths.
+fn matches(pat: [u8], wild: [bool], name: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while j < name.len() {
+        if i < pat.len() && wild[i] && pat[i] == '*' {
+            star = .Some((i, j))
+            i += 1
+            continue
+        }
+        let step: Option<(u64, u64)> = .None
+        if i < pat.len() {
+            if wild[i] && pat[i] == '?' {
+                step = .Some((i + 1, j + char_len(name, j)))
+            } else {
+                let set: Option<(u64, bool)> = if wild[i] { match_set(pat, i, name[j]) } else { .None }
+                match set {
+                    .Some(found) => if found.1 { step = .Some((found.0, j + 1)) },
+                    .None => if pat[i] == name[j] { step = .Some((i + 1, j + 1)) },
+                }
+            }
+        }
+        if step is .Some(to) {
+            i = to.0
+            j = to.1
+        } else if star is .Some(at) {
+            star = .Some((at.0, at.1 + 1))
+            i = at.0 + 1
+            j = at.1 + 1
+        } else {
+            return false
+        }
+    }
+    while i < pat.len() && wild[i] && pat[i] == '*' { i += 1 }
+    i == pat.len()
+}

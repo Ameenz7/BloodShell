@@ -1,0 +1,27 @@
+/// What a running shell remembers.
+namespace runtime
+
+pub struct Shell {
+    /// Given to every program. `$name` reads it too; there are no other variables yet.
+    pub env: std.sys.EnvMap
+    /// `$?`
+    pub status: u8 = 0
+    pub mode: platform.Foreground
+}
+
+/// A shell in the current directory with `env`.
+pub fn Shell.new(move env: std.sys.EnvMap, mode: platform.Foreground) -> Shell needs { platform.Unix } {
+    let sh = Shell { env, mode }
+    if platform.directory() is .Some(dir) { let _ = sh.set("PWD", dir) }
+    sh
+}
+
+/// Sets a variable. False if the name or value cannot be one, such as a value with a NUL byte.
+pub fn Shell.set(mut sh: Shell, name: str, value: [u8]) -> bool {
+    match try sh.env.clone().set_bytes(name, value) {
+        .Ok(env) => { sh.env = env; true }
+        .Err(_) => false,
+    }
+}
+
+pub fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bsh: $text") }

@@ -1,0 +1,220 @@
+/// Every C call BloodShell makes, and the running of foreground programs on them. Linux only so
+/// far: the signal numbers below and `addtcsetpgrp` (glibc 2.35) are not portable.
+namespace platform
+
+/// Reaching the OS takes `needs { platform.Unix }`, which only `main` provides. Some of these are
+/// in `std.sys.ProcSys` too, but using that would give every package up to `app` its own C access.
+///
+/// `spawn` differs from `Unix.spawn_attrs` in taking `argv` and `envp` as arrays of C
+/// string addresses ending in 0, so that words need not be UTF-8. It returns an errno.
+pub extern service Unix {
+    fn getcwd(mut buf: [u8]) -> u64 = "getcwd";
+    fn signal(sig: i32, handler: u64) -> u64 = "signal";
+    fn kill(pid: i32, sig: i32) -> i32 = "kill";
+    fn wait(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn actions_init(mut actions: std.sys.SpawnActions) -> i32 = "posix_spawn_file_actions_init";
+    fn actions_destroy(mut actions: std.sys.SpawnActions) -> i32 = "posix_spawn_file_actions_destroy";
+    fn attrs_init(mut attrs: std.sys.SpawnAttrs) -> i32 = "posix_spawnattr_init";
+    fn attrs_destroy(mut attrs: std.sys.SpawnAttrs) -> i32 = "posix_spawnattr_destroy";
+    fn attrs_flags(mut attrs: std.sys.SpawnAttrs, flags: i16) -> i32 = "posix_spawnattr_setflags";
+    fn attrs_pgroup(mut attrs: std.sys.SpawnAttrs, pgroup: i32) -> i32 = "posix_spawnattr_setpgroup";
+    fn attrs_sigmask(mut attrs: std.sys.SpawnAttrs, mask: std.sys.SigSet) -> i32 = "posix_spawnattr_setsigmask";
+    fn attrs_sigdefault(mut attrs: std.sys.SpawnAttrs, set: std.sys.SigSet) -> i32 = "posix_spawnattr_setsigdefault";
+    fn access(path: std.ffi.CStr, mode: i32) -> i32 = "access";
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";
+    fn getpgrp() -> i32 = "getpgrp";
+    fn setpgid(pid: i32, pgid: i32) -> i32 fails { std.os.Errno } = "setpgid";
+    fn tcsetpgrp(fd: i32, pgrp: i32) -> i32 fails { std.os.Errno } = "tcsetpgrp";
+    fn addtcsetpgrp(mut actions: std.sys.SpawnActions, fd: i32) -> i32 = "posix_spawn_file_actions_addtcsetpgrp_np";
+    fn spawn(mut pid: std.sys.SpawnPid, path: std.ffi.CStr, actions: std.sys.SpawnActions,
+        attrs: std.sys.SpawnAttrs, @ptr argv: [u64], @ptr envp: [u64]) -> i32 = "posix_spawn";
+}
+
+const F_OK: i32 = 0
+const X_OK: i32 = 1
+const WUNTRACED: i32 = 2
+const SIGINT: i32 = 2
+const SIGQUIT: i32 = 3
+const SIGCONT: i32 = 18
+const SIGTSTP: i32 = 20
+const SIGTTIN: i32 = 21
+const SIGTTOU: i32 = 22
+
+/// The terminal's signals that an interactive shell must survive. SIGINT is not ignored but
+/// watched by the prompt, so that Ctrl-C there can start a new line.
+const IGNORED: [i32; 4] = [SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU]
+
+/// Whether a program run in the foreground is given the terminal and its own process group, so
+/// that Ctrl-C reaches it and not the shell.
+@derive(Copy, Eq)
+pub enum Foreground { Shared, OwnGroup }
+
+/// A program ready to run. `path` is used as is; `argv[0]` is only the name it sees.
+pub struct Program {
+    pub path: std.bytes.Bytes
+    pub argv: Vec<std.bytes.Bytes>
+    pub env: std.sys.EnvMap
+}
+
+/// Makes this process an interactive shell on the terminal at stdin.
+pub fn take_terminal() needs { Unix } fails { std.sys.IoError } {
+    for sig in IGNORED { let _ = Unix.signal(sig, std.sys.SIG_IGN) }
+    try {
+        // A session leader leads its own group already, and is refused.
+        let _ = Unix.setpgid(0, 0) catch { std.os.Errno { code } if code == std.os.EPERM => 0, _ => ? }
+        let _ = Unix.tcsetpgrp(0, Unix.getpgrp())?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "terminal"),
+    }
+}
+
+/// Addresses of `words` as C strings, ending in 0.
+priv fn c_array(words: Vec<std.bytes.Bytes>) -> Vec<u64> needs { std.mem.Arena } fails { std.Malformed } {
+    let out: Vec<u64> = []
+    for w in words { out.push(std.ffi.CStr.from_bytes(w.view_of())?.as_ptr()) }
+    out.push(0)
+    out
+}
+
+priv fn signal_set(signals: [i32]) -> std.sys.SigSet {
+    let set = std.sys.SigSet { words: [0; 16] }
+    for s in signals { set.words[0] |= 1u64 << (s - 1).to_u64() }
+    set
+}
+
+/// Starts `p`. The child has the terminal before it runs its first instruction.
+priv fn start(p: Program, mode: Foreground) -> i32
+    needs { Unix } fails { std.os.Errno, std.Malformed } {
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = Unix.actions_init(mut actions)
+    defer Unix.actions_destroy(mut actions)
+    let _ = Unix.attrs_init(mut attrs)
+    defer Unix.attrs_destroy(mut attrs)
+    if mode == .OwnGroup {
+        let defaults = signal_set([SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU])
+        let unblocked = signal_set([])
+        let _ = Unix.attrs_sigdefault(mut attrs, defaults)
+        let _ = Unix.attrs_sigmask(mut attrs, unblocked)
+        let _ = Unix.attrs_pgroup(mut attrs, 0)
+        let _ = Unix.attrs_flags(
+            mut attrs, std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
+        let rc = Unix.addtcsetpgrp(mut actions, 0)
+        if rc != 0 { fail std.os.Errno { code: rc } }
+    }
+    let env: Vec<std.bytes.Bytes> = []
+    for e in p.env.entries_bytes() {
+        let kv = e.key.clone()
+        kv.push_byte('=')
+        kv.push_bytes(e.value.view_of())
+        env.push(move kv)
+    }
+    let pid = std.sys.SpawnPid { value: 0 }
+    provide { std.mem.Arena } {
+        let argv = c_array(p.argv)?
+        let envp = c_array(env)?
+        let path = std.ffi.CStr.from_bytes(p.path.view_of())?
+        let rc = Unix.spawn(mut pid, path, actions, attrs, argv, envp)
+        if rc != 0 { fail std.os.Errno { code: rc } }
+    }
+    pid.value
+}
+
+/// `waitpid` that is not disturbed by signals. Also returns when the child stops.
+priv fn wait_change(pid: i32) -> i32 needs { Unix } fails { std.os.Errno } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    while true {
+        match try Unix.wait(pid, mut status, WUNTRACED) {
+            .Ok(_) => break,
+            .Err(e) => if e.code != std.os.EINTR { fail e },
+        }
+    }
+    status.value
+}
+
+/// Runs `p` on the shell's own stdin, stdout and stderr and waits for it.
+///
+/// `on_stop` is called if the user stops it with Ctrl-Z. It is then resumed, because there is no
+/// `fg` yet and it would otherwise be lost.
+pub fn run(p: Program, mode: Foreground, on_stop: () -> ()) -> ExitStatus
+    needs { Unix } fails { LaunchError } {
+    let name = label(p.argv)
+    try {
+        let pid = start(p, mode)?
+        defer { if mode == .OwnGroup { let _ = try Unix.tcsetpgrp(0, Unix.getpgrp()) } }
+        let status = wait_change(pid)?
+        while status & 255 == 127 {
+            if mode == .OwnGroup {
+                on_stop()
+                let _ = Unix.kill(-pid, SIGCONT)
+            }
+            status = wait_change(pid)?
+        }
+        let sig = status & 127
+        if sig == 0 { .Code(((status >> 8) & 255).to_u8()) } else { .Signal(sig.to_u8()) }
+    } catch {
+        std.os.Errno { code } => fail launch_error(std.sys.io_of(code, name), name),
+        std.Malformed { .. } => fail LaunchError.Os { program: name, message: "contains a NUL byte" },
+    }
+}
+
+priv fn can(path: std.bytes.Bytes, mode: i32) -> bool needs { Unix } {
+    provide { std.mem.Arena } {
+        match try std.ffi.CStr.from_bytes(path.view_of()) {
+            .Ok(c) => Unix.access(c, mode) == 0,
+            .Err(_) => false,
+        }
+    }
+}
+
+/// Finds the program for a command name: itself if it contains `/`, else the first executable file
+/// of that name in the directories of `path`. Empty entries, which mean the current directory
+/// elsewhere, are skipped.
+pub fn find_program(name: [u8], path: [u8]) -> std.bytes.Bytes needs { Unix } fails { LaunchError } {
+    let shown = std.text.from_utf8_lossy(name)
+    if name.len() == 0 { fail LaunchError.NotFound { program: shown } }
+    let slash = std.bytes.find_byte(name, 0, name.len(), '/') < name.len()
+    let found_unusable = false
+    let from: u64 = 0
+    while from <= path.len() {
+        let to = if slash { path.len() } else { std.bytes.find_byte(path, from, path.len(), ':') }
+        let file = std.bytes.Bytes.new()
+        if !slash && to > from {
+            file.push_bytes(path[from..to])
+            file.push_byte('/')
+        }
+        if slash || to > from {
+            file.push_bytes(name)
+            // Only a directory exists with a slash after it.
+            let as_dir = file.clone()
+            as_dir.push_byte('/')
+            if can(file, X_OK) && !can(as_dir, F_OK) { return file }
+            if can(file, F_OK) { found_unusable = true }
+        }
+        from = to + 1
+    }
+    if found_unusable { fail LaunchError.NotExecutable { program: shown } }
+    fail LaunchError.NotFound { program: shown }
+}
+
+/// Changes this process's directory.
+pub fn change_directory(to: [u8]) needs { Unix } fails { std.sys.IoError } {
+    let shown = std.text.from_utf8_lossy(to)
+    provide { std.mem.Arena } {
+        try {
+            let _ = Unix.chdir(std.ffi.CStr.from_bytes(to)?)?
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, shown),
+            std.Malformed { .. } => fail std.sys.io(.Invalid, shown),
+        }
+    }
+}
+
+/// This process's directory, or none if it has been deleted.
+pub fn directory() -> Option<std.bytes.Bytes> needs { Unix } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    if Unix.getcwd(mut buf) == 0 { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(buf.view_of()[0..std.bytes.find_byte(buf, 0, buf.len(), 0)])
+    .Some(out)
+}

@@ -1,0 +1,81 @@
+namespace platform
+
+priv fn words(argv: [str]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in argv {
+        let b = std.bytes.Bytes.new()
+        b.push_str(w)
+        out.push(move b)
+    }
+    out
+}
+
+test "capture returns stdout, stderr and the exit code separately" {
+    provide { std.sys.SystemProcess } {
+        let r = capture(words(["sh", "-c", "echo out; echo err >&2; exit 7"]))?
+        assert r.status == .Code(7)
+        assert std.bytes.to_str(r.stdout)? == "out\n"
+        assert std.bytes.to_str(r.stderr)? == "err\n"
+    }
+}
+
+test "capture keeps argument boundaries and shell characters" {
+    provide { std.sys.SystemProcess } {
+        let r = capture(words(["printf", "[%s]", "a b", "", "*", "$$HOME", "\"q\"", "x;y"]))?
+        assert std.bytes.to_str(r.stdout)? == "[a b][][*][$$HOME][\"q\"][x;y]"
+    }
+}
+
+test "arguments and output need not be UTF-8" {
+    provide { std.sys.SystemProcess } {
+        let argv = words(["printf", "%s"])
+        let raw = std.bytes.Bytes.new()
+        raw.push_byte(255)
+        raw.push_byte(254)
+        argv.push(move raw)
+        let r = capture(move argv)?
+        assert r.stdout.len() == 2
+        assert r.stdout[0] == 255
+        assert r.stdout[1] == 254
+    }
+}
+
+test "capture drains large output on both streams" {
+    provide { std.sys.SystemProcess } {
+        let r = capture(words(["sh", "-c", "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2"]))?
+        assert r.stdout.len() == 1000000
+        assert r.stderr.len() == 1000000
+    }
+}
+
+test "a signal is not an exit code" {
+    provide { std.sys.SystemProcess } {
+        let killed = capture(words(["sh", "-c", "kill -TERM $$$$"]))?
+        assert killed.status == .Signal(15)
+        assert killed.status.to_code() == 143
+        let plain = capture(words(["sh", "-c", "exit 143"]))?
+        assert plain.status == .Code(143)
+    }
+}
+
+test "launch failures use the shell's codes" {
+    provide { std.sys.SystemProcess } {
+        let missing = try capture(words(["bsh-no-such-program"]))
+        assert missing is .Err(.NotFound { .. })
+        let plain_file = try capture(words(["/etc/passwd"]))
+        assert plain_file is .Err(.NotExecutable { .. })
+        let dir = try capture(words(["/tmp"]))
+        assert dir is .Err(.NotExecutable { .. })
+        let empty = try capture([])
+        assert empty is .Err(_)
+        assert LaunchError.NotFound { program: "x" }.to_code() == 127
+        assert LaunchError.NotExecutable { program: "x" }.to_code() == 126
+    }
+}
+
+test "endless output is refused, not buffered forever" {
+    provide { std.sys.SystemProcess } {
+        let r = try capture(words(["yes"]))
+        assert r is .Err(.OutputTooLarge { .. })
+    }
+}

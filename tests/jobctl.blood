@@ -1,0 +1,81 @@
+/// Evidence for BLOOD_API_AUDIT.md: can Blood do POSIX terminal job control?
+///
+/// `std` has no `tcsetpgrp`, so this declares it. The program must run with a controlling
+/// terminal; `jobctl_tests.blood` starts it in a PTY. It is not part of the shell.
+namespace integration
+
+pub extern service JobSys {
+    fn tcsetpgrp(fd: i32, pgrp: i32) -> i32 fails { std.os.Errno } = "tcsetpgrp";
+    fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
+    fn getpgrp() -> i32 = "getpgrp";
+}
+
+/// `WUNTRACED`, missing from `std.sys`. The value is the same on Linux and macOS.
+const WUNTRACED: i32 = 2
+/// Linux numbers.
+const SIGCONT: i32 = 18
+const SIGTTOU: i32 = 22
+
+/// Starts `argv` as the leader of a new process group, with SIGTTOU back at its default.
+fn spawn_group(argv: Vec<str>) -> i32 needs { std.sys.ProcSys, std.sys.Env } fails { std.os.Errno } {
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    defer std.sys.ProcSys.attrs_destroy(mut attrs)
+    let defaults = std.sys.SigSet { words: [0; 16] }
+    defaults.words[0] = 1u64 << (SIGTTOU - 1).to_u64()
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut defaults)
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF)
+    let _ = std.sys.ProcSys.attrs_pgroup(mut attrs, 0)
+    let envp: Vec<str> = []
+    for kv in std.sys.Env.vars() { envp.push("${kv.0}=${kv.1}") }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let rc = std.sys.ProcSys.spawn_attrs(mut pid, argv[0], .None, .Some(attrs), argv, envp)?
+    if rc != 0 { fail std.os.Errno { code: rc } }
+    pid.value
+}
+
+fn wait_change(pid: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let _ = std.sys.ProcSys.wait(pid, mut status, WUNTRACED)?
+    status.value
+}
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+fn run() needs { std.sys.ProcSys, std.sys.Env, std.sys.Stdio, JobSys } fails { std.os.Errno, std.sys.IoError } {
+    let _ = std.sys.ProcSys.signal(SIGTTOU, std.sys.SIG_IGN)
+    let shell = JobSys.getpgrp()
+
+    // Stop and continue.
+    let job = spawn_group(["sh", "-c", "kill -STOP $$$$; exit 5"])?
+    let _ = JobSys.tcsetpgrp(0, job)?
+    say("foreground is job: ${JobSys.tcgetpgrp(0)? == job}")?
+    let stopped = wait_change(job)?
+    say("stopped: ${stopped & 255 == 127}")?
+    let _ = JobSys.tcsetpgrp(0, shell)?
+    say("foreground is shell: ${JobSys.tcgetpgrp(0)? == shell}")?
+    let _ = std.sys.ProcSys.send_signal(-job, SIGCONT)?
+    say("resumed exit: ${(wait_change(job)? >> 8) & 255}")?
+
+    // Ctrl-C reaches the foreground job, not this process.
+    let sleeper = spawn_group(["sleep", "30"])?
+    let _ = JobSys.tcsetpgrp(0, sleeper)?
+    say("press ctrl-c")?
+    say("job killed by signal: ${wait_change(sleeper)? & 127}")?
+    let _ = JobSys.tcsetpgrp(0, shell)?
+    say("shell survived")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, JobSys } {
+        try {
+            run()?
+            0
+        } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("io: $kind $path"); 1 }
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("errno $code"); 1 }
+        }
+    }
+}

@@ -1,0 +1,28 @@
+Package {
+    name: "platform"
+    version: "0.0.1"
+    caps: [.Process]
+    ffi: Ffi {
+        symbols: [
+            "access",
+            "chdir",
+            "getcwd",
+            "getpgrp",
+            "kill",
+            "posix_spawn",
+            "posix_spawn_file_actions_addtcsetpgrp_np",
+            "posix_spawn_file_actions_destroy",
+            "posix_spawn_file_actions_init",
+            "posix_spawnattr_destroy",
+            "posix_spawnattr_init",
+            "posix_spawnattr_setflags",
+            "posix_spawnattr_setpgroup",
+            "posix_spawnattr_setsigdefault",
+            "posix_spawnattr_setsigmask",
+            "setpgid",
+            "signal",
+            "tcsetpgrp",
+            "waitpid",
+        ]
+    }
+}

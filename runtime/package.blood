@@ -1,0 +1,10 @@
+Package {
+    name: "runtime"
+    version: "0.0.1"
+    caps: [.Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "frontend", caps: [] }
+        Dep { name: "platform", caps: [.Process], allow_ffi: true }
+    ]
+    test_caps: [.Env]
+}

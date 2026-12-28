@@ -1,0 +1,93 @@
+# Blood API audit
+
+Compiler: **blood 0.0.25** (store vintage `#e480e909`), pinned in `workspace.blood`.
+Host: Debian 13 (trixie), x86-64, clang 19.1.7. Blood is pre-alpha and promises no backward
+compatibility before 1.0, so redo this audit before changing the pin.
+
+Read any entry below with `blood show NAME` (source and docs). Signatures are in
+`~/.blood/toolchains/v0.0.25/share/skill/std.sig` and `pkg.sig`. Guides: `blood guide TOPIC`.
+Website: <https://blood-lang.org/>, <https://blood-lang.org/llms.txt>.
+
+**Evidence:** *test* = covered by `./check.sh`. *probe* = ran once on this machine in throwaway code.
+*read* = source or docs only, not run.
+
+## Processes
+
+| Need | API | Evidence |
+|---|---|---|
+| Run on inherited stdio, raw-byte arguments | `std.sys.run_raw_inherit` | probe; replaced in M2 by our own `posix_spawn` |
+| Capture stdout and stderr as bytes, raw-byte arguments | `std.sys.run_bytes_batch` | test |
+| Exit code and signal kept apart | `std.sys.Exit` | test |
+| Not found / not executable | `IoKind.NotFound` / `IoKind.Denied` | test |
+| `PATH` lookup | automatic for bare names; `std.sys.which` | test / read |
+| Per-child directory and environment | `RawCommand.in_dir`, `RawCommand.env` (`EnvMap`) | read |
+| Redirect to a file, append, `2>&1` | `Stream.File`, `Stream.MergeStdout` | read |
+| Streaming child with pipes | `std.sys.spawn_io` | read |
+| Child to child through a kernel pipe | `std.sys.ProcSys` (`pipe2`, `spawn_attrs`), plus `close` | probe: `yes \| head -1`, `yes` ended by SIGPIPE |
+
+Behaviour that would have caused bugs:
+
+- `std.sys.argv_command` **discards stdout**. Use `std.sys.command` or `RawCommand.new`.
+- `Process.run`, `run_status` and `IoChild.close` decode output lossily. Only the `BytesOutput` calls keep the bytes.
+- Capturing calls give the child a null stdin.
+- Capture stops at 128 MiB (`MAX_CAPTURE_BYTES`). `run_bytes_batch` reports this as `EFBIG` with an
+  empty path, not through `truncated`.
+- `std.sys.which` skips relative `PATH` entries.
+- `Stream.File` can truncate the file even if the program then fails to start, and its path is
+  relative to the shell's directory, not the command's `cwd`.
+- `std.sys.Fs.list` leaves out names that are not UTF-8, and only the real file system sorts them.
+- Children inherit the signals blocked by `std.sys.Signals`; ours are started with none blocked.
+- In Blood strings `$name` interpolates. A literal `$` is `$$`.
+
+## Terminal, PTY and signals
+
+| Need | API | Evidence |
+|---|---|---|
+| Is it a terminal | `std.sys.Stdio.is_tty` | test |
+| Window size, raw mode and restore | `std.sys.Tty` | probe |
+| Watch SIGINT without dying | `std.sys.Signals` | test |
+| Wait for the keyboard or a signal | `std.sys.Poll` | test |
+| PTY | `pkg/pty` | test |
+| Key decoding, resize events, inline drawing | `pkg/terminal` | read |
+| Full-screen UI, text input widget | `pkg/tui` | read |
+
+- `std.sys.Tty` takes an owned `Fd`. For stdin, use `std.os.from_raw(0)` and hand it back with
+  `std.os.into_raw`, as `std` itself does.
+- `Signals` watches only INT, TERM, HUP, QUIT, USR1 and USR2: **not** TSTP, CHLD or WINCH.
+- `pkg/pty` compiles a small C file on Linux and macOS. BloodShell uses it only in tests.
+- `pkg/terminal` needs `allow_ffi` and also pulls in `ansi` and `ui.tokens`.
+
+## Missing from `std`
+
+| Gap | Way round it | Evidence |
+|---|---|---|
+| `tcsetpgrp`, `tcgetpgrp`, `getpgrp` | `extern service`, no C file | test (`tests/jobctl.blood`) |
+| Noticing a stopped child (`WUNTRACED`) | pass `2` to `ProcSys.wait` | test |
+| `chdir` | `extern service` taking `std.ffi.CStr` | test |
+| `setenv` | not needed: the shell keeps an `EnvMap` and passes it to each child | test |
+| Spawning with arguments that are not UTF-8 (`ProcSys.spawn_attrs` takes `str`) | bind `posix_spawn` with arrays of `CStr` addresses | test |
+| SIGCHLD, SIGTSTP, SIGWINCH watching | `ProcSys.signal` can ignore them; watching needs `signalfd` through FFI | read |
+
+With those, a job was stopped, the terminal taken back, the job resumed, and Ctrl-C delivered to
+the job while its parent survived. **Job control is possible in Blood with no C source.**
+
+Giving a job the terminal from the parent leaves a gap in which it can be refused input. The child
+does it instead, with `posix_spawn_file_actions_addtcsetpgrp_np`. That needs glibc 2.35, so `bsh` does too.
+
+## Capabilities
+
+`ProcSys`, `FsSys` (so `std.sys.cwd()` too) and `Libc` can only be provided by a package that declares
+`ffi`. Declaring it is not enough for a helper in a dependency: C services must be passed down from
+`main` with `needs`. `main` can provide a dependency's own C service (with `allow_ffi: true`), but not
+`std`'s, so `platform` declares every C call it uses itself.
+
+## Other platforms
+
+Cross-building `bsh` from this machine compiles, then stops at linking, because the target's
+system libraries or linker are missing (tried: macOS arm64, Windows x64, Linux arm64). **Nothing
+has run outside Linux x86-64.** Blood calls its Windows support experimental, its Linux x86-64
+builds need a Haswell or Zen CPU or newer, and `ProcSys` does not exist on Windows.
+
+## Not yet audited
+
+`Fs` metadata, concurrency under a REPL, `pkg/terminal` in practice.

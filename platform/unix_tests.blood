@@ -1,0 +1,50 @@
+namespace platform
+
+priv fn bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+priv fn sh(script: str) -> Program {
+    Program { path: bytes("/bin/sh"), argv: words(["sh", "-c", script.clone()]), env: std.sys.EnvMap.empty() }
+}
+
+test "run returns codes and signals" {
+    provide { Unix } {
+        assert run(sh("exit 3"), .Shared, { => () })? == .Code(3)
+        assert run(sh("kill -KILL $$$$"), .Shared, { => () })? == .Signal(9)
+    }
+}
+
+test "run passes exactly the environment and arguments given" {
+    provide { Unix } {
+        let p = sh("test \"$$A\" = 'x y' && test -z \"$$HOME\" && test \"$$1\" = 'a  b' && test $$# = 2")
+        p.env = p.env.set("A", "x y")?
+        p.argv.push(bytes("name"))
+        p.argv.push(bytes("a  b"))
+        p.argv.push(bytes(""))
+        assert run(p, .Shared, { => () })? == .Code(0)
+        // 0xFF is not UTF-8.
+        let raw = sh("test \"$$1\" = \"$$(printf '\\377')\"")
+        raw.argv.push(bytes("name"))
+        let b = std.bytes.Bytes.new()
+        b.push_byte(255)
+        raw.argv.push(move b)
+        assert run(raw, .Shared, { => () })? == .Code(0)
+    }
+}
+
+test "find_program searches the path it is given" {
+    provide { Unix } {
+        let none = bytes("")
+        let path = bytes("/nonexistent::/usr/bin:/bin")
+        assert std.text.from_utf8_lossy(find_program(bytes("env"), path)?.view_of()) == "/usr/bin/env"
+        assert find_program(bytes("/bin/sh"), none)?.len() == 7
+        assert (try find_program(bytes("sh"), none)) is .Err(.NotFound { .. })
+        assert (try find_program(bytes(""), path)) is .Err(.NotFound { .. })
+        assert (try find_program(bytes("/etc/passwd"), none)) is .Err(.NotExecutable { .. })
+        assert (try find_program(bytes("/tmp"), none)) is .Err(.NotExecutable { .. })
+        assert (try find_program(bytes("passwd"), bytes("/etc"))) is .Err(.NotExecutable { .. })
+    }
+}

@@ -1,0 +1,71 @@
+/// The syntax tree. Nothing here runs or expands anything. `at` is a byte offset into the source.
+namespace frontend
+
+pub struct Script { pub statements: Vec<Statement> }
+
+/// Pipelines joined by `&&` and `||`, grouped left to right.
+pub struct Statement {
+    pub first: Pipeline
+    pub rest: Vec<Chained>
+    pub background: bool
+}
+
+@derive(Copy, Eq)
+pub enum Joiner { And, Or }
+
+pub struct Chained { pub joiner: Joiner, pub pipeline: Pipeline }
+
+pub struct Pipeline { pub commands: Vec<Command> }
+
+/// `words` is never empty; the first is the program.
+pub struct Command {
+    pub env: Vec<EnvSet>
+    pub words: Vec<Word>
+    pub redirects: Vec<Redirect>
+    pub at: u64
+}
+
+pub struct EnvSet { pub name: str, pub value: Word }
+
+pub struct Word { pub parts: Vec<Part>, pub at: u64 }
+
+/// A piece of a word. `quoted` pieces must not have `*` or `~` expanded.
+pub enum Part {
+    Text { bytes: Vec<u8>, quoted: bool }
+    Var { name: str, quoted: bool }
+    Output { script: Script, quoted: bool }
+}
+
+pub enum Redirect {
+    Read { fd: u8, path: Word }
+    Write { fd: u8, path: Word, append: bool }
+    /// `fd` becomes a copy of `from`: `2>&1`.
+    Copy { fd: u8, from: u8 }
+    /// Stdout and stderr together: `&>`.
+    WriteBoth { path: Word, append: bool }
+}
+
+/// Why a script could not be parsed.
+pub enum ParseError {
+    /// The source ended early; more input could complete it.
+    Incomplete { at: u64, wanted: str }
+    Syntax { at: u64, message: str }
+}
+
+pub fn ParseError.at(e: ParseError) -> u64 {
+    match e { .Incomplete { at, .. } => at, .Syntax { at, .. } => at }
+}
+
+pub fn ParseError.message(e: ParseError) -> str {
+    match e { .Incomplete { wanted, .. } => "expected $wanted", .Syntax { message, .. } => message.clone() }
+}
+
+/// The 1-based line and byte column of offset `at`.
+pub fn position(src: [u8], at: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..std.num.min(at, src.len()) {
+        if src[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+    }
+    (line, col)
+}

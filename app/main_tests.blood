@@ -1,0 +1,24 @@
+namespace bsh
+
+priv fn words(argv: [str]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in argv { out.push(std.path.OsPath.from_str(w).into_bytes()) }
+    out
+}
+
+test "command line" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Poll.Live, std.sys.Signals.Test, platform.Unix, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("s.bsh", b"echo file\nexit 5\necho no\n")?
+        assert dispatch(words(["s.bsh"])) == 5
+        assert dispatch(words(["-c", "echo arg"])) == 0
+        std.sys.Stdio.Capture.feed_text("echo stdin")
+        assert dispatch([]) == 0
+        assert dispatch(words(["--parse", "echo 'a b' | wc -l"])) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "file\narg\nstdin\n[echo][\"a b\"] | [wc][-l]\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert dispatch(words(["--parse", "ls\n  | ;"])) == 2
+        assert std.sys.Stdio.Capture.stderr_text()? == "bsh: 2:5: unexpected `;`\n"
+        assert dispatch(words(["missing.bsh"])) == 1
+        assert dispatch(words(["-x"])) == 2
+    }
+}

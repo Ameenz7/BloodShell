@@ -1,0 +1,50 @@
+namespace runtime
+
+/// What the shell itself prints on stdout, then on stderr, then its status, for `src`.
+priv fn outcome(src: str) -> str
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let sh = Shell { env: std.sys.EnvMap.from([("X", "1")])?, mode: .Shared }
+    let flow = run_source(mut sh, "t", src)
+    let end = if flow == .Exit { " exit" } else { "" }
+    "${std.sys.Stdio.Capture.stdout_text()?}${std.sys.Stdio.Capture.stderr_text()?}${sh.status}$end"
+}
+
+test "built-ins, statuses and joiners" {
+    let cases = [
+        ("echo a  b; echo; echo -n c", "a b\n\nc0"),
+        ("exit", "0 exit"),
+        ("exit 4; echo no", "4 exit"),
+        ("exit 256; echo $$?", "2\nbsh: exit: expected one number from 0 to 255\n0"),
+        ("nope", "bsh: nope: command not found\n127"),
+        ("nope && echo a || echo b", "b\nbsh: nope: command not found\n0"),
+        ("echo a || echo b && echo c", "a\nc\n0"),
+        ("export Y=2 Z='a b'; echo $$Y $$Z", "2 a b\n0"),
+        ("export", "X=1\n0"),
+        ("export 1x=2", "bsh: export: `1x` is not a valid name\n2"),
+        ("export NOPE", "bsh: export: write NOPE=value\n2"),
+        ("unset X; echo $$X", "bsh: `$$X` is not set\n1"),
+        ("X=2 echo hi", "bsh: `NAME=value` before the built-in `echo` is not supported\n1"),
+        ("cd", "bsh: cd: HOME is not set\n1"),
+        ("cd /bsh-nope", "bsh: cd: /bsh-nope: No such file or directory\n1"),
+        ("", "0"),
+    ]
+    for c in cases {
+        provide { std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } {
+            std.test.assert_eq(c.0, outcome(c.0)?, c.1)
+        }
+    }
+}
+
+test "a script that cannot run completely does not start" {
+    let cases = [
+        ("echo a; ls | wc", "bsh: t:1:14: pipes are not supported yet\n2"),
+        ("echo a\nls > f", "bsh: t:2:1: redirects are not supported yet\n2"),
+        ("echo a; ls &", "bsh: t:1:9: running in the background with `&` is not supported yet\n2"),
+        ("echo a && 'b", "bsh: t:1:11: expected a closing `'`\n2"),
+    ]
+    for c in cases {
+        provide { std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } {
+            std.test.assert_eq(c.0, outcome(c.0)?, c.1)
+        }
+    }
+}

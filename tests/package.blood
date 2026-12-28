@@ -1,0 +1,7 @@
+Package {
+    name: "integration"
+    version: "0.1.0"
+    entry: "integration.main"
+    ffi: Ffi { symbols: ["tcsetpgrp", "tcgetpgrp", "getpgrp"] }
+    test_deps: [Dep { name: "pty", source: .Blood, allow_ffi: true }]
+}

@@ -1,0 +1,55 @@
+/// The `bsh` program.
+namespace bsh
+
+const VERSION: str = "0.0.1"
+
+const USAGE: str = "usage: bsh                 start a shell, or run the script on standard input
+       bsh FILE            run a script
+       bsh -c SOURCE       run SOURCE
+       bsh --parse SOURCE  show how SOURCE is parsed, without running it
+       bsh --version
+"
+
+fn show_parse(src: [u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match try frontend.parse(src) {
+        .Ok(script) => { std.sys.Stdio.write_out("${frontend.show(script)}\n")?; 0 }
+        .Err(e) => {
+            let (line, col) = frontend.position(src, e.at())
+            runtime.complain("$line:$col: ${e.message()}")
+            2
+        }
+    }
+}
+
+fn run_all(name: str, src: [u8]) -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let sh = runtime.Shell.new(std.sys.Env.snapshot(), .Shared)
+    let _ = runtime.run_source(mut sh, name, src)
+    sh.status
+}
+
+/// Runs one `bsh` command line and returns the exit status.
+pub fn dispatch(args: Vec<std.bytes.Bytes>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Poll, platform.Unix, std.sys.Signals, std.sys.Stdio } {
+    let first = if args.len() == 0 { "" } else { std.text.from_utf8_lossy(args[0].view_of()) }
+    try {
+        if args.len() == 0 {
+            if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) { return interact()? }
+            return run_all("stdin", std.sys.Stdio.read_all_bytes(std.u64.MAX)?)
+        }
+        if args.len() == 1 && first == "--version" {
+            std.sys.Stdio.write_out("bsh $VERSION\n")?
+            return 0
+        }
+        if args.len() == 2 && first == "--parse" { return show_parse(args[1].view_of())? }
+        if args.len() == 2 && first == "-c" { return run_all("-c", args[1].view_of()) }
+        if args.len() == 1 && !first.starts_with("-") { return run_all(first, std.sys.Fs.read(first)?) }
+        std.sys.Stdio.write_err_bytes(USAGE)?
+        2
+    } catch {
+        std.sys.IoError { kind, path } => { runtime.complain("$path: ${kind.message()}"); 1 }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+    provide { platform.Unix } { dispatch(std.os.args_bytes()) }
+}

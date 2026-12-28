@@ -1,0 +1,107 @@
+/// How programs end, why they fail to start, and capturing their output. The rest of BloodShell
+/// deals with processes only through this package, so changes to `std.sys` stay in it.
+///
+/// Words are raw bytes, not `str`: Unix arguments and file names need not be UTF-8.
+namespace platform
+
+const ENOEXEC: i32 = 8
+
+/// How a program ended.
+@derive(Copy, Eq)
+pub enum ExitStatus {
+    Code(u8)
+    Signal(u8)
+    Unknown
+}
+
+/// The shell convention for a status as one number: a signal is 128 plus its number.
+pub fn ExitStatus.to_code(s: ExitStatus) -> u8 {
+    match s {
+        .Code(c) => c,
+        .Signal(n) => if n < 128 { 128 + n } else { 255 },
+        .Unknown => 255,
+    }
+}
+
+/// Why a program could not be started, or why its output could not be collected.
+pub enum LaunchError {
+    NotFound { program: str }
+    /// It exists but isn't executable, or is a directory.
+    NotExecutable { program: str }
+    /// Executable, but neither a binary for this machine nor a script with a `#!` line.
+    NotAProgram { program: str }
+    /// It wrote more than `std` will capture, and was killed.
+    OutputTooLarge { program: str }
+    Os { program: str, message: str }
+}
+
+/// The shell convention for a launch failure: 127 not found, 126 not executable.
+pub fn LaunchError.to_code(e: LaunchError) -> u8 {
+    match e {
+        .NotFound { .. } => 127,
+        .NotExecutable { .. } => 126,
+        .NotAProgram { .. } => 126,
+        .OutputTooLarge { .. } => 1,
+        .Os { .. } => 1,
+    }
+}
+
+/// One line for the user, without a newline.
+pub fn LaunchError.message(e: LaunchError) -> str {
+    match e {
+        .NotFound { program } => "$program: command not found",
+        .NotExecutable { program } => "$program: permission denied",
+        .NotAProgram { program } => "$program: not a program this system can run (a script needs a `#!` line)",
+        .OutputTooLarge { program } => "$program: too much output to capture",
+        .Os { program, message } => "$program: $message",
+    }
+}
+
+/// What a captured program wrote, byte for byte.
+pub struct Captured {
+    pub status: ExitStatus
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+}
+
+priv fn status_of(e: std.sys.Exit) -> ExitStatus {
+    match e {
+        .Code(c) => .Code(c),
+        .Signal(n) => .Signal(n),
+        .Unknown => .Unknown,
+    }
+}
+
+priv fn launch_error(e: std.sys.IoError, move program: str) -> LaunchError {
+    match e.kind {
+        .NotFound => .NotFound { program },
+        .Denied => .NotExecutable { program },
+        .Other { code } if code == ENOEXEC => .NotAProgram { program },
+        // How `run_bytes_batch` reports a program that wrote past `std.sys.MAX_CAPTURE_BYTES`.
+        .Other { code } if code == std.os.EFBIG => .OutputTooLarge { program },
+        _ => .Os { program, message: e.kind.message() },
+    }
+}
+
+/// The program's name for messages.
+priv fn label(argv: Vec<std.bytes.Bytes>) -> str {
+    if argv.len() == 0 { "" } else { std.text.from_utf8_lossy(argv[0].view_of()) }
+}
+
+/// Runs `argv` to completion and returns what it wrote. Its stdin is the null device.
+pub fn capture(move argv: Vec<std.bytes.Bytes>) -> Captured needs { std.sys.Process } fails { LaunchError } {
+    let program = label(argv)
+    // The batch call is the only capturing one in std 0.0.25 that takes raw-byte arguments.
+    let ran = try std.sys.run_bytes_batch([std.sys.RawCommand.new(move argv)], 1)
+    match move ran {
+        .Err(e) => fail launch_error(e, program),
+        .Ok(slots) => {
+            for slot in move slots {
+                if slot.spawn is .Some(e) { fail launch_error(e, program) }
+                if slot.truncated { fail LaunchError.OutputTooLarge { program } }
+                return Captured { status: status_of(slot.status), stdout: slot.stdout, stderr: slot.stderr }
+            }
+            fail LaunchError.Os { program, message: "no result" }
+        }
+    }
+}
