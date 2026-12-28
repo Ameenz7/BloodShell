@@ -3,6 +3,8 @@ namespace bsh
 
 const PROMPT: str = "{dir} $$ "
 
+const QUOTED: str = "33"
+
 /// The prompt from `BSH_PROMPT`. In it, `{dir}` is the directory, `{status}` is `[N] ` after a
 /// failure and nothing otherwise, `{red}`, `{bold}` and so on set colours and `{reset}` ends them.
 /// Anything else is itself.
@@ -77,7 +79,7 @@ fn colours(sh: runtime.Shell, text: str) -> Vec<editor.Colour> needs { platform.
                 if known { "32" } else { "31" }
             }
             .Keyword => "35",
-            .Quoted => "33",
+            .Quoted => QUOTED,
             .Variable => "36",
             .Operator => "1",
             .Comment => "2",
@@ -85,5 +87,27 @@ fn colours(sh: runtime.Shell, text: str) -> Vec<editor.Colour> needs { platform.
         }
         out.push(editor.Colour { from: m.from, to: m.to, sgr })
     }
+    let look = style.url_look(sh.env)
+    if look.is_empty() { out } else { with_urls(out, text, look) }
+}
+
+/// The same colours with a look for web addresses, which only takes the place of the colour of quoted text. An address
+/// ends where anything else begins, such as a variable or the `&` that ends the command.
+fn with_urls(colours: Vec<editor.Colour>, text: str, look: str) -> Vec<editor.Colour> {
+    let out = colours.clone()
+    for (from, found) in style.urls(text) {
+        let to = found
+        for c in colours { if c.sgr != QUOTED && c.to > from { to = std.num.min(to, std.num.max(c.from, from)) } }
+        if to <= from { continue }
+        let kept: Vec<editor.Colour> = []
+        for c in out {
+            if c.to <= from || c.from >= to { kept.push(c.clone()); continue }
+            if c.from < from { kept.push(editor.Colour { from: c.from, to: from, sgr: c.sgr.clone() }) }
+            if c.to > to { kept.push(editor.Colour { from: to, to: c.to, sgr: c.sgr.clone() }) }
+        }
+        kept.push(editor.Colour { from, to, sgr: look.clone() })
+        out = kept
+    }
+    out.sort_by { a, b => a.from.cmp(b.from) }
     out
 }

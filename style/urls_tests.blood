@@ -1,0 +1,25 @@
+namespace style
+
+test "finding addresses" {
+    let cases = [
+        ("https://a.b/c?d=1&e=2#f", "<https://a.b/c?d=1&e=2#f>"),
+        ("see http://a.b/c, or (ftp://x.y).", "see <http://a.b/c>, or (<ftp://x.y>)."),
+        ("'https://a' \"https://b\"", "'<https://a>' \"<https://b>\""),
+        ("https:// http:/a xhttps://a a.b/c https://.", "https:// http:/a xhttps://a a.b/c https://."),
+        ("é https://a/é… b", "é <https://a/é…> b"), ("", ""), ("https", "https"),
+    ]
+    for c in cases {
+        let out = ""
+        let from: u64 = 0
+        for (a, b) in urls(c.0) { out = "$out${c.0[from..a]}<${c.0[a..b]}>"; from = b }
+        std.test.assert_eq(c.0, "$out${c.0[from..c.0.len()]}", c.1)
+    }
+    assert paint_urls("a https://b c", "4:5") == "a \x1b[4:5mhttps://b\x1b[0m c" && paint_urls("https://b", "") == "https://b"
+}
+
+test "the look of addresses" {
+    for c in [("4:5;38;2;1;2;3", "4:5;38;2;1;2;3"), ("", ""), ("1m\x1b[2J", "")] {
+        assert url_look(std.sys.EnvMap.from([("BSH_URL_STYLE", c.0.clone())])?) == c.1
+    }
+    assert url_look(std.sys.EnvMap.from([])?) == ""
+}

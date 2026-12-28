@@ -1,0 +1,57 @@
+/// The look of web addresses, from `BSH_URL_STYLE`. Without it they are not special.
+namespace style
+
+/// The look for addresses, or nothing if there is none or it is anything but a look.
+pub fn url_look(env: std.sys.EnvMap) -> str {
+    let look = env.get("BSH_URL_STYLE") ?? ""
+    if is_look(look) { look } else { "" }
+}
+
+/// Where each `http://`, `https://` and `ftp://` address in `text` begins and ends, in order. The punctuation of a sentence
+/// around one is not part of it.
+pub fn urls(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let src = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < src.len() {
+        let start = scheme(src, i)
+        if start == 0 || (i > 0 && is_letter(src[i - 1])) { i += 1; continue }
+        let end = i + start
+        while end < src.len() && is_part(src[end]) { end += 1 }
+        while end > i + start && ends_sentence(src[end - 1]) { end -= 1 }
+        if end > i + start { out.push((i, end)) }
+        i = end
+    }
+    out
+}
+
+/// `text` with a look for the addresses in it.
+pub fn paint_urls(text: str, look: str) -> str {
+    if look.is_empty() { return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    for (a, b) in urls(text) {
+        out.push(text[from..a])
+        out.push(paint(text[a..b].clone(), look))
+        from = b
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// The length of the scheme at `i`, or 0.
+fn scheme(src: [u8], i: u64) -> u64 {
+    for s in ["https://", "http://", "ftp://"] {
+        if src.len() - i >= s.len() && src[i..i + s.len()] == std.bytes.of_str(s) { return s.len() }
+    }
+    0
+}
+
+fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
+
+/// Not blanks, control characters, or what quotes an address or stands around it.
+fn is_part(c: u8) -> bool {
+    match c { '"' | '\'' | '<' | '>' | '`' | '\\' | '{' | '}' | '|' | '^' | 127 => false, _ => c > 32 }
+}
+
+fn ends_sentence(c: u8) -> bool { match c { '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' => true, _ => false } }

@@ -688,7 +688,7 @@ test "tables look like ls" {
 
 priv fn use_example(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let folder = "\x1b[1;38;2;165;32;0mfolder\x1b[0m"
-    let link = "\x1b[4:5;38;2;160;158;157mlink\x1b[0m"
+    let link = "\x1b[01;36mlink\x1b[0m"
     s.expect("/ $$ ")?
     s.type_in("cd; ls\n")?
     s.expect(folder)?
@@ -706,6 +706,15 @@ priv fn use_example(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { st
     s.expect("\x1b[?2004lfolder\r\nlink\r\n")?
     s.expect("~ $$ ")?
     keep_table(mut s)?
+    // Addresses, quoted or not, up to the `;`, and in a table.
+    s.type_in("echo \"see https://a.b/c.\" https://d.e;")?
+    s.expect("\x1b[33m\"see \x1b[0m\x1b[38;2;160;158;157mhttps://a.b/c\x1b[0m\x1b[33m.\"\x1b[0m \x1b[0m\x1b[38;2;160;158;157mhttps://d.e\x1b[0m\x1b[1m;")?
+    s.type_in("\n")?
+    s.expect("\x1b[?2004lsee https://a.b/c. https://d.e\r\n")?
+    s.expect("~ $$ ")?
+    s.type_in("echo '[{\"u\":\"https://a.b\",\"n\":1}]' | from json\n")?
+    s.expect("\x1b[?2004lu            n\r\n\x1b[38;2;160;158;157mhttps://a.b\x1b[0m  1\r\n")?
+    s.expect("~ $$ ")?
     s.leave()?
 }
 

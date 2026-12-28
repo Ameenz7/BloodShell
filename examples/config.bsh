@@ -2,10 +2,11 @@
 
 # How files look, in `ls` and in tables such as `ls | where kind == "dir"`.
 # Folders (di, and the special kinds tw, ow and st) are bold #a52000, which is 165;32;0.
-# Links (ln) are #a09e9d, which is 160;158;157, with a dashed underline, 4:5. The `\` is needed there, as `:`
-# separates the entries.
 let folder = "1;38;2;165;32;0"
-export LS_COLORS="di=$folder:tw=$folder:ow=$folder:st=$folder:ln=4\:5;38;2;160;158;157"
+export LS_COLORS="di=$folder:tw=$folder:ow=$folder:st=$folder"
+
+# Web addresses, in what you type and in tables: #a09e9d, which is 160;158;157.
+export BSH_URL_STYLE="38;2;160;158;157"
 
 # `ls` does not look at NO_COLOR or a simple terminal, so ask here. With `auto` it has no colours in a file or pipe.
 if $(printenv NO_COLOR || true) == "" and not contains(["", "dumb"], $(printenv TERM || true)) {

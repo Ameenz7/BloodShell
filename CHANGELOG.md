@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `BSH_URL_STYLE` gives web addresses a look, at the prompt and in tables.
+- **Changed:** the example configuration no longer changes the look of symbolic links.
 - Rows and cells: `big[0]`, `big[0].name`, `row["unit price"]`, `for row in big { }`, and `big.count`, `big.columns`, `big.empty`.
 - Tables in variables: `let big = $(ls | where size > 1000000)`, then `$big | first 5`. Functions can take and return them.
 - `to text`. `from csv` and `from json` work without a table command after them.

@@ -201,11 +201,12 @@ fn table_text(sh: Shell, t: data.Table, to: Destination) -> std.bytes.Bytes
                 let (cols, _) = platform.terminal_size(1)
                 let room = data.Room { width: cols, rows: SHOWN_ROWS }
                 let looks = sh.env.get("LS_COLORS") ?? ""
-                if looks.is_empty() || !style.wanted(sh.env) { return data.to_text(t.layout(.Some(room), plainly)) }
+                let address = style.url_look(sh.env)
+                if (looks.is_empty() && address.is_empty()) || !style.wanted(sh.env) { return data.to_text(t.layout(.Some(room), plainly)) }
                 let files = style.Files.read(looks)
                 let names = t.column(NAME)
                 return data.to_text(t.layout(.Some(room), { row, c, text =>
-                    if row.mark.is_empty() || names != .Some(c) { text.clone() }
+                    if looks.is_empty() || row.mark.is_empty() || names != .Some(c) { style.paint_urls(text, address) }
                     else { style.paint(text, files.look(row.mark, shown(row.cells[c].to_bytes() ?? std.bytes.Bytes.new()))) }
                 }))
             }
