@@ -8,11 +8,12 @@ What exists today, then the decisions that shape what comes next.
 |---|---|---|
 | `app` | the `bsh` command line and prompt (`namespace bsh`) | `Env`, `Fs`, `Stdio`; provides `platform.Unix` |
 | `frontend` | lexer, parser, syntax tree | none (`caps: []`) |
-| `platform` | programs, `PATH` lookup, the terminal, the current directory | `ffi` |
-| `runtime` | shell state, word expansion, built-ins, running scripts | `Fs`, `Stdio`; needs `platform.Unix` |
+| `platform` | programs, pipes, redirect files, `PATH` lookup, the terminal, the current directory | `ffi` |
+| `runtime` | shell state, word expansion, built-ins, running scripts and pipelines | `Fs`, `Stdio`; needs `platform.Unix` |
 | `tests` | tests that need a real terminal, and the job-control proof | `ffi` |
 
-`execution` (pipelines) and `terminal` (line editing) will be added when they have code.
+`terminal` (line editing) will be added when it has code. The planned `execution` package turned out
+to be one file, `runtime/pipeline.blood`.
 
 ## Decisions
 
@@ -27,9 +28,30 @@ What exists today, then the decisions that shape what comes next.
 **Exit statuses keep signals separate.** `Signal(15)` and `Code(143)` differ until the shell must
 give one number.
 
-**Foreground programs get their own process group and the terminal**, in interactive shells only. The
-child takes the terminal before it starts, so there is no moment when it could be refused input. In
+**Foreground programs get their own process group and the terminal**, in interactive shells only. In
 scripts, programs share the shell's group, so Ctrl-C ends both.
+
+**No key is lost while a pipeline starts.** The job gets the terminal only once all its programs are in its
+group. Until then the shell holds Ctrl-C and Ctrl-Z back (both are blocked) and then passes them on. A
+program that reads the terminal too early is stopped by the kernel, given the terminal and resumed.
+
+**A pipeline is prepared, then started, then waited for.** Files are opened and built-ins run before any
+program exists, so nothing that can wait does so with half a pipeline running. The price: a pipeline
+cannot open both ends of one FIFO, as in `echo x > p | cat p`.
+
+**Programs are started with `fork` and `execve`.** `posix_spawn` returns only when the program is running,
+so a Ctrl-Z that stopped the new process earlier hung the shell for good. `bsh` has one thread, so
+`fork` is safe.
+
+**Built-ins return their output.** They never print, so redirects and pipes need no special cases.
+Output for the next command goes into a pipe if it fits and into a memory file if not, because the
+program that would empty the pipe has not started yet.
+
+**The shell's own descriptors are 10 and above**, clear of the 0 to 9 that scripts can name. Moving
+them into place in a program then cannot overwrite one still needed, as in `3>&1 1>&2 2>&3`.
+
+**Leaks are compile errors.** `Held` (open files) and `Job` (running programs) are `linear`: code that
+forgets to close or wait for them does not compile.
 
 **The shell keeps its own environment** and passes it to each program. It also searches `PATH` itself,
 because `std` would search the one `bsh` was started with.

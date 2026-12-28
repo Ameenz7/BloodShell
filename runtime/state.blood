@@ -7,11 +7,15 @@ pub struct Shell {
     /// `$?`
     pub status: u8 = 0
     pub mode: platform.Foreground
+    /// How the terminal was set up after the last command that ended normally.
+    pub modes: Option<std.sys.TtyMode> = .None
 }
 
 /// A shell in the current directory with `env`.
 pub fn Shell.new(move env: std.sys.EnvMap, mode: platform.Foreground) -> Shell needs { platform.Unix } {
+    platform.expect_children()
     let sh = Shell { env, mode }
+    if mode == .OwnGroup { sh.modes = platform.terminal_modes() }
     if platform.directory() is .Some(dir) { let _ = sh.set("PWD", dir) }
     sh
 }

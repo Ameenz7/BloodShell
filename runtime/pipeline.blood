@@ -1,0 +1,232 @@
+/// Runs one pipeline, in three steps: every command is prepared (words expanded, files opened,
+/// built-ins run), then all programs are started, then they are waited for. Nothing that can wait
+/// happens while only some programs are running.
+namespace runtime
+
+/// Stands for the pipe to the next command, until it is known whether a program or the shell
+/// itself will write to it.
+const NEXT: i32 = -2
+
+/// Stands for the pipe from the previous command.
+const PREVIOUS: i32 = -3
+
+/// A command after expansion.
+enum Stage {
+    /// A program to start.
+    Program { program: platform.Program }
+    /// Finished inside the shell: a built-in, or a command that failed before it started.
+    Done { status: u8, flow: Flow }
+    /// Ctrl-C was pressed.
+    Interrupted
+}
+
+/// Where a command's descriptors 0 to 9 lead, and what it has written to `NEXT`.
+struct Wiring { fds: [i32; 10], to_next: std.bytes.Bytes }
+
+/// Sends a command's output, or a message about it, to its descriptor `n`.
+fn Wiring.send(mut w: Wiring, n: u64, text: [u8]) needs { platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    if text.len() == 0 { return }
+    match w.fds[n] {
+        NEXT => w.to_next.push_bytes(text),
+        1 => std.sys.Stdio.write_out(text)?,
+        2 => std.sys.Stdio.write_err_bytes(text)?,
+        fd => platform.write_to(fd, text)?,
+    }
+}
+
+/// Reports a problem on the command's stderr, so that `2>/dev/null` hides it.
+fn Wiring.complain(mut w: Wiring, text: str) needs { platform.Unix, std.sys.Stdio } {
+    // If its stderr cannot be written to, the shell's own is the only place left.
+    let sent = try w.send(2, std.bytes.of_str("bsh: $text\n"))
+    if sent is .Err(_) { complain(text) }
+}
+
+/// Applies redirects from left to right.
+fn Wiring.redirect(mut w: Wiring, sh: Shell, redirects: Vec<frontend.Redirect>, mut held: platform.Held)
+    needs { std.sys.Fs, platform.Unix } fails { ExpandError, std.sys.IoError } {
+    for r in redirects {
+        match r {
+            .Read { fd, path } => w.fds[fd.to_u64()] = held.open(one_file(sh, path)?.view_of(), .Read)?,
+            .Write { fd, path, append } => {
+                w.fds[fd.to_u64()] = held.open(one_file(sh, path)?.view_of(), if append { .Append } else { .Truncate })?
+            }
+            .WriteBoth { path, append } => {
+                let file = held.open(one_file(sh, path)?.view_of(), if append { .Append } else { .Truncate })?
+                w.fds[1] = file
+                w.fds[2] = file
+            }
+            .Copy { fd, from } => {
+                if w.fds[from.to_u64()] == CLOSED { fail ExpandError { message: "file descriptor $from is not open" } }
+                w.fds[fd.to_u64()] = w.fds[from.to_u64()]
+            }
+        }
+    }
+}
+
+const CLOSED: i32 = -1
+
+/// The single file a redirect names.
+fn one_file(sh: Shell, w: frontend.Word) -> std.bytes.Bytes needs { std.sys.Fs } fails { ExpandError } {
+    let files: Vec<std.bytes.Bytes> = []
+    expand(sh, w, false, mut files)?
+    if files.len() != 1 { fail ExpandError { message: "a redirect needs one file, but this matches ${files.len()}" } }
+    files[0].clone()
+}
+
+fn expand_words(sh: Shell, words: Vec<frontend.Word>) -> Vec<std.bytes.Bytes>
+    needs { std.sys.Fs } fails { ExpandError } {
+    let args: Vec<std.bytes.Bytes> = []
+    expand(sh, words[0], false, mut args)?
+    let exporting = shown(args[0]) == "export"
+    for i in 1..words.len() { expand(sh, words[i], exporting, mut args)? }
+    args
+}
+
+/// Expands a command, applies its redirects, and runs it if it is a built-in.
+fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut held: platform.Held) -> Stage
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let status: u8 = 1
+    try {
+        // Wildcards must not see files that the redirects create, but a problem with them is
+        // reported afterwards, so that `2>file` catches it.
+        let expanded = try expand_words(sh, c.words)
+        w.redirect(sh, c.redirects, mut held)?
+        let args = expanded?
+        let name = shown(args[0])
+        if is_builtin(name) {
+            if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before the built-in `$name` is not supported" } }
+            if piped && changes_shell(name, args) {
+                fail ExpandError { message: "$name: cannot change the shell from inside a pipeline" }
+            }
+            let before = sh.status
+            let io = Output.new()
+            let flow = run_builtin(mut sh, name, args, mut io)
+            status = sh.status
+            // `$?` changes only when the whole pipeline ends.
+            if piped { sh.status = before }
+            w.send(1, io.out.view_of())?
+            w.send(2, io.err.view_of())?
+            return .Done { status, flow }
+        }
+        let env = sh.env.clone()
+        for e in c.env { env = env.set_bytes(e.name, expand_value(sh, e.value)?)? }
+        // The `PATH` that the program itself will see.
+        let dirs = env.get_bytes("PATH") ?? std.bytes.Bytes.new()
+        let path = platform.find_program(args[0].view_of(), dirs.view_of())?
+        return .Program { program: platform.Program { path, argv: args, env, fds: w.fds } }
+    } catch {
+        ExpandError { message } => { w.complain(message); status = 1 }
+        std.Malformed { .. } => { w.complain("a value contains a NUL byte"); status = 1 }
+        std.sys.IoError { kind, path } => {
+            if kind.is_interrupted() { return .Interrupted }
+            w.complain("$path: ${kind.message()}")
+            status = 1
+        }
+        e => { w.complain(e.message()); status = e.to_code() }
+    }
+    .Done { status, flow: .Continue }
+}
+
+/// Runs `p`, waits for it and sets `$?`.
+pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let last = p.commands.len() - 1
+    let held = platform.Held.new()
+    let stages: Vec<Stage> = []
+    let wirings: Vec<Wiring> = []
+    let flow: Flow = .Continue
+    for i in 0..p.commands.len() {
+        let w = Wiring { fds: platform.inherited(), to_next: std.bytes.Bytes.new() }
+        if i > 0 { w.fds[0] = PREVIOUS }
+        if i < last { w.fds[1] = NEXT }
+        let stage = prepare(mut sh, p.commands[i], last > 0, mut w, mut held)
+        if stage is .Interrupted {
+            platform.Held.close(move held)
+            return interrupted(mut sh)
+        }
+        if stage is .Done { flow: next, .. } { flow = next }
+        stages.push(move stage)
+        wirings.push(move w)
+    }
+
+    let job = platform.Job.new(sh.mode)
+    let ends = start_all(mut job, mut stages, mut wirings, mut held)
+    platform.Held.close(move held)
+    job.foreground()
+    let waited = platform.Job.wait(move job, { => complain("pausing with Ctrl-Z is not supported yet; resumed") })
+    let next: u64 = 0
+    let statuses: Vec<platform.ExitStatus> = []
+    for e in ends {
+        match e {
+            .Some(s) => statuses.push(s),
+            .None => { statuses.push(waited[next]); next += 1 }
+        }
+    }
+    sh.status = pipeline_status(statuses)
+    if sh.mode == .OwnGroup && waited.len() > 0 {
+        // A program that crashed may have left echo off, or worse.
+        let crashed = false
+        for s in waited { if s.to_code() > 128 { crashed = true } }
+        if !crashed { sh.modes = platform.terminal_modes() } else if sh.modes is .Some(m) { platform.set_terminal_modes(m) }
+    }
+    if sh.mode == .OwnGroup && waited.contains(.Signal(2)) { return interrupted(mut sh) }
+    flow
+}
+
+/// Ends the script after Ctrl-C, which leaves the cursor after `^C`.
+fn interrupted(mut sh: Shell) -> Flow needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("")
+    sh.status = 130
+    .Abandon
+}
+
+/// Connects and starts the programs. Returns how each command ended; none for running programs.
+fn start_all(mut job: platform.Job, mut stages: Vec<Stage>, mut wirings: Vec<Wiring>, mut held: platform.Held)
+    -> Vec<Option<platform.ExitStatus>> needs { platform.Unix, std.sys.Stdio } {
+    let last = stages.len() - 1
+    let ends: Vec<Option<platform.ExitStatus>> = []
+    let input: i32 = 0
+    for i in 0..stages.len() {
+        let w = std.mem.replace(mut wirings[i], Wiring { fds: [CLOSED; 10], to_next: std.bytes.Bytes.new() })
+        for n in 0..platform.NAMED { if w.fds[n] == PREVIOUS { w.fds[n] = input } }
+        try {
+            match std.mem.replace(mut stages[i], .Interrupted) {
+                .Program { program } => {
+                    if i < last {
+                        let (read, write) = held.pipe()?
+                        input = read
+                        for n in 0..platform.NAMED { if w.fds[n] == NEXT { w.fds[n] = write } }
+                    }
+                    program.fds = held.own(w.fds)?
+                    job.start(program)?
+                    ends.push(.None)
+                }
+                .Done { status, .. } => {
+                    if i < last { input = held.feed(w.to_next.view_of())? }
+                    ends.push(.Some(.Code(status)))
+                }
+                .Interrupted => ends.push(.Some(.Code(130))),
+            }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                // Out of descriptors or memory. Later commands would wait for input that never comes.
+                complain("$path: ${kind.message()}")
+                ends.push(.Some(.Code(1)))
+                break
+            }
+            e => { w.complain(e.message()); ends.push(.Some(.Code(e.to_code()))) }
+        }
+    }
+    ends
+}
+
+/// The status of a pipeline: that of the last command that failed, or 0. A command cut off because
+/// the next one stopped reading (`yes | head -1`) did not fail.
+fn pipeline_status(ends: Vec<platform.ExitStatus>) -> u8 {
+    let out: u8 = 0
+    for i in 0..ends.len() {
+        let code = ends[i].to_code()
+        // 141 is also how a shell reports that its own program ended so.
+        if code != 0 && !(code == 141 && i + 1 < ends.len()) { out = code }
+    }
+    out
+}

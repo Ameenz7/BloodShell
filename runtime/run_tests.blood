@@ -26,6 +26,17 @@ test "built-ins, statuses and joiners" {
         ("X=2 echo hi", "bsh: `NAME=value` before the built-in `echo` is not supported\n1"),
         ("cd", "bsh: cd: HOME is not set\n1"),
         ("cd /bsh-nope", "bsh: cd: /bsh-nope: No such file or directory\n1"),
+        ("cd /bsh-nope 2>/dev/null", "1"),
+        ("nope 2>/dev/null", "127"),
+        ("nope 2>&1", "bsh: nope: command not found\n127"),
+        ("echo a >&2", "a\n0"),
+        ("echo a 2>&7", "bsh: file descriptor 7 is not open\n1"),
+        ("echo a > /bsh-nope/f", "bsh: /bsh-nope/f: No such file or directory\n1"),
+        ("echo a > /dev/full", "bsh: write: No space left on device\n1"),
+        ("echo a | echo b", "b\n0"),
+        ("nope | echo b", "b\nbsh: nope: command not found\n127"),
+        ("exit 3 | echo b", "b\nbsh: exit: cannot change the shell from inside a pipeline\n1"),
+        ("nope; echo a | echo $$?", "127\nbsh: nope: command not found\n0"),
         ("", "0"),
     ]
     for c in cases {
@@ -37,8 +48,8 @@ test "built-ins, statuses and joiners" {
 
 test "a script that cannot run completely does not start" {
     let cases = [
-        ("echo a; ls | wc", "bsh: t:1:14: pipes are not supported yet\n2"),
-        ("echo a\nls > f", "bsh: t:2:1: redirects are not supported yet\n2"),
+        ("echo a; ls | wc $$(b)", "bsh: t:1:17: `$$(...)` is not supported yet\n2"),
+        ("echo a\nls > $$(b)", "bsh: t:2:6: `$$(...)` is not supported yet\n2"),
         ("echo a; ls &", "bsh: t:1:9: running in the background with `&` is not supported yet\n2"),
         ("echo a && 'b", "bsh: t:1:11: expected a closing `'`\n2"),
     ]
@@ -47,4 +58,14 @@ test "a script that cannot run completely does not start" {
             std.test.assert_eq(c.0, outcome(c.0)?, c.1)
         }
     }
+}
+
+test "a pipeline fails if any command does, except by a closed pipe" {
+    assert pipeline_status([.Code(0), .Code(0)]) == 0
+    assert pipeline_status([.Code(3), .Code(0)]) == 3
+    assert pipeline_status([.Code(3), .Code(4), .Code(0)]) == 4
+    assert pipeline_status([.Signal(13), .Code(0)]) == 0
+    assert pipeline_status([.Code(141), .Code(0)]) == 0
+    assert pipeline_status([.Code(0), .Signal(13)]) == 141
+    assert pipeline_status([.Signal(9), .Code(0)]) == 137
 }

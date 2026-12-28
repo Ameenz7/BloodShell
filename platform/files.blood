@@ -1,0 +1,189 @@
+/// Files and pipes for programs that are about to start.
+namespace platform
+
+const O_WRONLY: i32 = 1
+const O_CREAT: i32 = 64
+const O_TRUNC: i32 = 512
+const O_APPEND: i32 = 1024
+const F_DUPFD_CLOEXEC: i32 = 1030
+const F_GETFD: i32 = 1
+const ENXIO: i32 = 6
+const SEEK_SET: i32 = 0
+const MFD_CLOEXEC: u32 = 1
+
+/// Descriptors opened by the shell are at least this, clear of the 0 to 9 a script can name.
+/// Moving them into place in a program can then never overwrite one that is still needed.
+const FIRST_OWN: i32 = 10
+
+/// How many descriptors a script can name.
+pub const NAMED: u64 = 10
+
+@derive(Copy, Eq)
+pub enum OpenMode { Read, Truncate, Append }
+
+/// Descriptors the shell holds open while it starts a pipeline. They are closed in programs, which
+/// get copies. All must be closed before waiting, or readers would never see the end of input.
+pub linear struct Held { priv fds: Vec<i32> }
+
+pub fn Held.new() -> Held { Held { fds: [] } }
+
+pub fn Held.close(move h: Held) needs { Unix } {
+    let Held { fds } = move h
+    for fd in fds { let _ = Unix.close(fd) }
+}
+
+/// Takes over `fd`, moving it to `FIRST_OWN` or above.
+priv fn Held.keep(mut h: Held, fd: i32) -> i32 needs { Unix } fails { std.os.Errno } {
+    if fd >= FIRST_OWN { h.fds.push(fd); return fd }
+    let moved = try Unix.fcntl(fd, F_DUPFD_CLOEXEC, FIRST_OWN)
+    let _ = Unix.close(fd)
+    match moved {
+        .Ok(high) => { h.fds.push(high); high }
+        .Err(e) => fail e,
+    }
+}
+
+/// `fds` with every entry below 10 that is out of its place replaced by a copy above, as
+/// `Program.fds` requires.
+pub fn Held.own(mut h: Held, fds: [i32; 10]) -> [i32; 10] needs { Unix } fails { std.sys.IoError } {
+    let out = fds
+    for i in 0..NAMED {
+        if fds[i] < 0 || fds[i] >= FIRST_OWN || fds[i] == i.to_i32() { continue }
+        out[i] = Unix.fcntl(fds[i], F_DUPFD_CLOEXEC, FIRST_OWN) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "${fds[i]}"),
+        }
+        h.fds.push(out[i])
+    }
+    out
+}
+
+/// The descriptors 0 to 9 a program would inherit; -1 where there is none.
+pub fn inherited() -> [i32; 10] needs { Unix } {
+    let out: [i32; 10] = [-1; 10]
+    for i in 0..NAMED {
+        let fd = i.to_i32()
+        // Standard ones are used even if closed, so that using them reports the error.
+        if i < 3 || (Unix.fcntl(fd, F_GETFD, 0) ?? std.os.FD_CLOEXEC) & std.os.FD_CLOEXEC == 0 { out[i] = fd }
+    }
+    out
+}
+
+/// How often a wait for another process looks for Ctrl-C.
+const STEP_MS: i64 = 20
+
+priv fn is_fifo(st: std.sys.CStat) -> bool { std.sys.stat_mode(st) & 0xF000 == 0x1000 }
+
+/// Opens a redirect's file. For a FIFO this waits for its other end, as a program would. Ctrl-C
+/// ends the wait: it fails with `EINTR`.
+pub fn Held.open(mut h: Held, path: [u8], mode: OpenMode) -> i32 needs { Unix } fails { std.sys.IoError } {
+    let shown = std.text.from_utf8_lossy(path)
+    let flags = std.os.O_CLOEXEC | std.os.O_NONBLOCK | match mode {
+        .Read => 0,
+        .Truncate => O_WRONLY | O_CREAT | O_TRUNC,
+        .Append => O_WRONLY | O_CREAT | O_APPEND,
+    }
+    provide { std.mem.Arena } {
+        try {
+            let name = std.ffi.CStr.from_bytes(path)?
+            let st = std.sys.CStat { words: [0; 18] }
+            while true {
+                match try Unix.open(name, flags, 438) {
+                    .Ok(raw) => {
+                        let fd = h.keep(raw)?
+                        let _ = Unix.stat(name, mut st)?
+                        if mode == .Read && is_fifo(st) { await_writer(fd)? }
+                        // Non-blocking mode was for the opening only; a program would trip over it.
+                        let _ = Unix.fcntl(fd, std.os.F_SETFL, if mode == .Append { O_APPEND } else { 0 })?
+                        return fd
+                    }
+                    .Err(e) => {
+                        // What a FIFO without a reader gives.
+                        let waiting = e.code == ENXIO && Unix.stat(name, mut st)? == 0 && is_fifo(st)
+                        if !waiting && e.code != std.os.EINTR { fail e }
+                        if interrupted(STEP_MS) { fail std.os.Errno { code: std.os.EINTR } }
+                    }
+                }
+            }
+            -1
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, shown),
+            std.Malformed { .. } => fail std.sys.io(.Invalid, shown),
+        }
+    }
+}
+
+/// Waits until a FIFO opened for reading has data, or has had a writer that is gone. Reading any
+/// earlier would look like the end of input.
+priv fn await_writer(fd: i32) needs { Unix } fails { std.os.Errno } {
+    while true {
+        let batch = std.os.poll_batch(fd, std.os.POLLIN)
+        if Unix.poll(mut batch, std.ffi.CNfds.from_u64(1), 0)? > 0 { return }
+        if interrupted(STEP_MS) { fail std.os.Errno { code: std.os.EINTR } }
+    }
+}
+
+/// Makes a pipe: its reading end and its writing end.
+pub fn Held.pipe(mut h: Held) -> (i32, i32) needs { Unix } fails { std.sys.IoError } {
+    try {
+        let ends = std.sys.PipePair { read: -1, write: -1 }
+        let _ = Unix.pipe2(mut ends, std.os.O_CLOEXEC)?
+        let read = h.keep(ends.read) catch { e => { let _ = Unix.close(ends.write); fail e } }
+        (read, h.keep(ends.write)?)
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "pipe"),
+    }
+}
+
+/// A descriptor from which a program can read exactly `text`. Never blocks: what does not fit in a
+/// pipe goes to a file in memory, since the program that would empty the pipe has not started.
+pub fn Held.feed(mut h: Held, text: [u8]) -> i32 needs { Unix } fails { std.sys.IoError } {
+    try {
+        let ends = std.sys.PipePair { read: -1, write: -1 }
+        let _ = Unix.pipe2(mut ends, std.os.O_CLOEXEC | std.os.O_NONBLOCK)?
+        let sent = if text.len() == 0 { 0 } else { Unix.write(ends.write, text) ?? 0 }
+        let _ = Unix.close(ends.write)
+        if sent.to_u64() == text.len() {
+            // Non-blocking mode was for the write only; a program would trip over it.
+            let _ = Unix.fcntl(ends.read, std.os.F_SETFL, 0) catch { e => { let _ = Unix.close(ends.read); fail e } }
+            return h.keep(ends.read)?
+        }
+        let _ = Unix.close(ends.read)
+        let fd = h.keep(Unix.memfd_create(c"bsh", MFD_CLOEXEC)?)?
+        write_all(fd, text)?
+        let _ = Unix.lseek(fd, 0, SEEK_SET)?
+        fd
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "pipe"),
+    }
+}
+
+priv fn write_all(fd: i32, text: [u8]) needs { Unix } fails { std.os.Errno } {
+    let done: u64 = 0
+    while done < text.len() {
+        match try Unix.write(fd, text[done..text.len()]) {
+            .Ok(n) => done += n.to_u64(),
+            .Err(e) => if e.code != std.os.EINTR { fail e },
+        }
+    }
+}
+
+/// Writes all of `text` to `fd`. If a file the shell opened is a FIFO whose reader is slow, Ctrl-C
+/// ends the wait with `EINTR`.
+pub fn write_to(fd: i32, text: [u8]) needs { Unix } fails { std.sys.IoError } {
+    try {
+        if fd < FIRST_OWN { write_all(fd, text)?; return }
+        let flags = Unix.fcntl(fd, std.os.F_GETFL, 0)?
+        let _ = Unix.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
+        defer { let _ = Unix.fcntl(fd, std.os.F_SETFL, flags) ?? 0 }
+        let done: u64 = 0
+        while done < text.len() {
+            match try Unix.write(fd, text[done..text.len()]) {
+                .Ok(n) => done += n.to_u64(),
+                .Err(e) => {
+                    if e.code != std.os.EAGAIN && e.code != std.os.EINTR { fail e }
+                    if interrupted(STEP_MS) { fail std.os.Errno { code: std.os.EINTR } }
+                }
+            }
+        }
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "write") }
+}

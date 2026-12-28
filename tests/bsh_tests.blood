@@ -29,6 +29,37 @@ test "scripts run real programs" {
     }
 }
 
+@tag("integration")
+test "pipelines and redirects" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let both = "sh -c 'echo o; echo e >&2'"
+        let cases = [
+            ("printf 'b\\na\\n' | sort | tr a-z A-Z", "A\nB\n0"),
+            ("yes | head -1", "y\n0"),
+            ("sh -c 'exit 3' | true", "3"),
+            ("nope | wc -c", "0\nbsh: nope: command not found\n127"),
+            ("cat < missing | wc -c", "0\nbsh: missing: No such file or directory\n1"),
+            ("head -c 10000000 /dev/zero | cat | wc -c", "10000000\n0"),
+            ("echo one > f; echo two >> f; cat < f; echo three > f; cat f", "one\ntwo\nthree\n0"),
+            ("$both 2>&1 | wc -l; $both 2>&1 >/dev/null | cat", "2\ne\n0"),
+            ("$both 3>&1 1>&2 2>&3 | sed s/^/piped:/", "piped:e\no\n0"),
+            ("$both &> g; $both &>> g; wc -l < g", "4\n0"),
+            ("touch a.log b.log; echo *.log > c.log; cat c.log", "a.log b.log\n0"),
+            ("touch é.u e.u; echo [é].u [!e].u [à-ü].u", "é.u é.u é.u\n0"),
+            ("echo x > *.log", "bsh: a redirect needs one file, but this matches 3\n1"),
+            ("sh -c 'exec $$BSH_BIN -c \"echo hi >&3\" 3>&1'", "hi\n0"),
+            ("mkfifo p; sh -c '(sleep 0.2; echo late > p) &'; cat < p", "late\n0"),
+            // 0, 1, 2 and the directory that `ls` reads: nothing of the shell's leaks.
+            ("echo x | ls /proc/self/fd | wc -l", "4\n0"),
+        ]
+        for c in cases {
+            std.test.assert_eq(c.0, script("cd ${dir.path()}; ${c.0}")?, c.1)
+        }
+    }
+}
+
 priv struct Session { priv p: pty.Pty, priv seen: std.bytes.Bytes }
 
 /// Waits until `want` appears after everything already matched, then forgets up to its end.
@@ -42,7 +73,7 @@ priv fn Session.expect(mut s: Session, want: str) needs { pty.PtySys, std.os.Lib
             s.seen.push_bytes(rest)
             return
         }
-        if s.p.read_within(mut s.seen, std.time.seconds(10))? == 0 {
+        if (s.p.read_within(mut s.seen, std.time.seconds(10)) ?? 0) == 0 {
             fail std.sys.io(.UnexpectedEof, "waiting for `$want`, got `$text`")
         }
     }
@@ -53,7 +84,7 @@ priv fn Session.type_in(mut s: Session, keys: str) needs { pty.PtySys, std.os.Li
 }
 
 /// The conversation; the prompt is `/ $ ` because it starts in `/`.
-priv fn converse(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     s.expect("/ $$ ")?
     s.type_in("stty size\n")?
     s.expect("33 101")?
@@ -86,7 +117,39 @@ priv fn converse(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.s
     s.type_in("it\n")?
     s.expect("got it")?
     s.expect("/ $$ ")?
+    // Both signals reach a whole pipeline, and its first program can read the terminal.
+    s.type_in("sh -c 'echo ready >&2; exec sleep 30' | sleep 31\n")?
+    s.expect("ready\r\n")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    s.type_in("sh -c 'echo ready >&2; exec cat' | tr a-z A-Z\n")?
+    s.expect("ready\r\n")?
+    s.type_in("\x1a")?
+    s.expect("resumed")?
+    s.type_in("shout\n\x04")?
+    s.expect("SHOUT")?
+    s.expect("/ $$ ")?
     s.type_in("sh -c 'exit 9'\n")?
+    s.expect("[9] / $$ ")?
+    // Ctrl-C ends a wait for the other end of a FIFO.
+    s.type_in("mkfifo $dir/p; cat < $dir/p\n")?
+    s.expect("cat < $dir/p\r\n")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    // Neither key is lost if it comes while the pipeline is still being started.
+    for _ in 0..20 {
+        s.type_in("sh -c 'echo ready >&2; exec sleep 30' | sleep 31\n")?
+        s.expect("ready\r\n")?
+        s.type_in("\x1a")?
+        s.expect("resumed")?
+        s.type_in("\x03")?
+        s.expect("[130] / $$ ")?
+    }
+    // A program that dies with echo off does not leave it off.
+    s.type_in("sh -c 'stty -echo; kill -9 $$$$'\n")?
+    s.expect("[137] / $$ ")?
+    s.type_in("sh -c 'exit 9' # seen\n")?
+    s.expect("# seen")?
     s.expect("[9] / $$ ")?
     // Ctrl-D leaves with the last status.
     s.type_in("\x04")?
@@ -96,11 +159,13 @@ priv fn converse(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.s
 @tag("integration")
 @target(os: "linux")
 test "an interactive session" {
-    provide { std.sys.SystemEnv, pty.PtySys, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
         let options = pty.SpawnOptions.new(pty.WinSize.new(33, 101))
         options.cwd = "/"
         let s = Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
-        let result = try converse(mut s)
+        let result = try converse(mut s, dir.path())
         let Session { p, .. } = move s
         let status = if result is .Ok(_) { pty.Pty.close(move p) } else { pty.Pty.kill_and_close(move p) }
         if result is .Err(e) { std.test.assert_eq("session", e.path, "") }

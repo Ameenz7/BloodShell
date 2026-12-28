@@ -12,12 +12,21 @@ pub fn unsupported(s: frontend.Script) -> Option<(u64, str)> {
     .None
 }
 
+const OUTPUT: str = "`$$(...)` is not supported yet"
+
 fn unsupported_in(p: frontend.Pipeline) -> Option<(u64, str)> {
-    if p.commands.len() > 1 { return .Some((p.commands[1].at, "pipes are not supported yet")) }
-    let c = p.commands[0]
-    if c.redirects.len() > 0 { return .Some((c.at, "redirects are not supported yet")) }
-    for w in c.words { if has_output(w) { return .Some((w.at, "`$$(...)` is not supported yet")) } }
-    for e in c.env { if has_output(e.value) { return .Some((e.value.at, "`$$(...)` is not supported yet")) } }
+    for c in p.commands {
+        for w in c.words { if has_output(w) { return .Some((w.at, OUTPUT)) } }
+        for e in c.env { if has_output(e.value) { return .Some((e.value.at, OUTPUT)) } }
+        for r in c.redirects {
+            match r {
+                .Read { path, .. } | .Write { path, .. } | .WriteBoth { path, .. } => {
+                    if has_output(path) { return .Some((path.at, OUTPUT)) }
+                }
+                .Copy { .. } => {}
+            }
+        }
+    }
     .None
 }
 
@@ -47,52 +56,15 @@ pub fn run_script(mut sh: Shell, name: str, src: [u8], script: frontend.Script) 
         sh.status = 2
         return .Continue
     }
+    // A failure is reported where it happens; the script goes on, as in Bash.
     for st in script.statements {
-        if run_command(mut sh, st.first.commands[0]) == .Exit { return .Exit }
+        let flow = run_pipeline(mut sh, st.first)
+        if flow != .Continue { return flow }
         for c in st.rest {
             if (c.joiner == .And) != (sh.status == 0) { continue }
-            if run_command(mut sh, c.pipeline.commands[0]) == .Exit { return .Exit }
+            flow = run_pipeline(mut sh, c.pipeline)
+            if flow != .Continue { return flow }
         }
     }
     .Continue
-}
-
-/// Runs one command and sets `$?`. A failure is reported here; the script goes on, as in Bash.
-fn run_command(mut sh: Shell, c: frontend.Command) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
-    try {
-        let args: Vec<std.bytes.Bytes> = []
-        expand(sh, c.words[0], false, mut args)?
-        let exporting = shown(args[0]) == "export"
-        for i in 1..c.words.len() { expand(sh, c.words[i], exporting, mut args)? }
-        let name = shown(args[0])
-        if is_builtin(name) {
-            if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before the built-in `$name` is not supported" } }
-            return run_builtin(mut sh, name, args)?
-        }
-        let env = sh.env.clone()
-        for e in c.env {
-            let value = expand_value(sh, e.value)?
-            env = env.set_bytes(e.name, value)?
-        }
-        sh.status = run_program(sh, args, move env)?.to_code()
-    } catch {
-        platform.LaunchError.NotFound { program } => { complain("$program: command not found"); sh.status = 127 }
-        ExpandError { message } => { complain(message); sh.status = 1 }
-        std.Malformed { .. } => { complain("a value contains a NUL byte"); sh.status = 1 }
-        std.sys.IoError { kind, path } => { complain("$path: ${kind.message()}"); sh.status = 1 }
-        e => { complain(e.message()); sh.status = e.to_code() }
-    }
-    .Continue
-}
-
-/// Finds and runs a program. `PATH` is the one the program will see.
-fn run_program(sh: Shell, args: Vec<std.bytes.Bytes>, move env: std.sys.EnvMap) -> platform.ExitStatus
-    needs { platform.Unix, std.sys.Stdio } fails { platform.LaunchError } {
-    let dirs = env.get_bytes("PATH") ?? std.bytes.Bytes.new()
-    let path = platform.find_program(args[0].view_of(), dirs.view_of())?
-    let program = platform.Program { path, argv: args.clone(), env }
-    let ended = platform.run(program, sh.mode, { => complain("pausing with Ctrl-Z is not supported yet; resumed") })?
-    // Ctrl-C leaves the cursor after `^C`.
-    if sh.mode == .OwnGroup && ended == .Signal(2) { std.sys.Stdio.eprintln("") }
-    ended
 }

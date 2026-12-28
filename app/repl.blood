@@ -37,7 +37,8 @@ fn prompt(sh: runtime.Shell) -> str needs { platform.Unix } {
 fn interact() -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Poll, platform.Unix, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError } {
-    platform.take_terminal()?
+    let terminal = platform.take_terminal()?
+    defer platform.Terminal.give_back(move terminal)
     let signals = std.sys.Signals.open([.Int])?
     defer { let _ = try std.sys.SignalWatcher.close(move signals) }
     let poller = std.sys.Poll.open()?
@@ -65,7 +66,7 @@ fn interact() -> u8
                 src.clear()
                 continue
             }
-            .Line { text } => src.push_bytes(text.view_of()),
+            .Line { text } => { platform.forget_stop(); src.push_bytes(text.view_of()) }
         }
         if (try frontend.parse(src.view_of())) is .Err(.Incomplete { .. }) { continue }
         if runtime.run_source(mut sh, "input", src.view_of()) == .Exit { break }

@@ -15,15 +15,15 @@ Website: <https://blood-lang.org/>, <https://blood-lang.org/llms.txt>.
 
 | Need | API | Evidence |
 |---|---|---|
-| Run on inherited stdio, raw-byte arguments | `std.sys.run_raw_inherit` | probe; replaced in M2 by our own `posix_spawn` |
+| Run on inherited stdio, raw-byte arguments | `std.sys.run_raw_inherit` | probe; replaced by our own `fork` and `execve` |
 | Capture stdout and stderr as bytes, raw-byte arguments | `std.sys.run_bytes_batch` | test |
 | Exit code and signal kept apart | `std.sys.Exit` | test |
 | Not found / not executable | `IoKind.NotFound` / `IoKind.Denied` | test |
 | `PATH` lookup | automatic for bare names; `std.sys.which` | test / read |
 | Per-child directory and environment | `RawCommand.in_dir`, `RawCommand.env` (`EnvMap`) | read |
-| Redirect to a file, append, `2>&1` | `Stream.File`, `Stream.MergeStdout` | read |
+| Redirect to a file, append, `2>&1` | `Stream.File`, `Stream.MergeStdout`: not general enough, so we open files and use `dup2` | test |
 | Streaming child with pipes | `std.sys.spawn_io` | read |
-| Child to child through a kernel pipe | `std.sys.ProcSys` (`pipe2`, `spawn_attrs`), plus `close` | probe: `yes \| head -1`, `yes` ended by SIGPIPE |
+| Child to child through a kernel pipe | our own `pipe2`, `fork`, `close` | test |
 
 Behaviour that would have caused bugs:
 
@@ -65,14 +65,17 @@ Behaviour that would have caused bugs:
 | Noticing a stopped child (`WUNTRACED`) | pass `2` to `ProcSys.wait` | test |
 | `chdir` | `extern service` taking `std.ffi.CStr` | test |
 | `setenv` | not needed: the shell keeps an `EnvMap` and passes it to each child | test |
-| Spawning with arguments that are not UTF-8 (`ProcSys.spawn_attrs` takes `str`) | bind `posix_spawn` with arrays of `CStr` addresses | test |
+| Spawning with arguments that are not UTF-8 (`ProcSys.spawn_attrs` takes `str`) | bind `execve` with arrays of `CStr` addresses | test |
 | SIGCHLD, SIGTSTP, SIGWINCH watching | `ProcSys.signal` can ignore them; watching needs `signalfd` through FFI | read |
 
 With those, a job was stopped, the terminal taken back, the job resumed, and Ctrl-C delivered to
 the job while its parent survived. **Job control is possible in Blood with no C source.**
 
-Giving a job the terminal from the parent leaves a gap in which it can be refused input. The child
-does it instead, with `posix_spawn_file_actions_addtcsetpgrp_np`. That needs glibc 2.35, so `bsh` does too.
+`posix_spawn` is unsuitable for job control: it waits until the program is running, and hangs if the new
+process is stopped first. `fork` works from Blood, called through FFI in a program with one thread.
+
+A Blood function could not be passed to C as a signal handler (`@c_fn` names are refused as values), so
+`bsh` blocks signals and collects them with `sigtimedwait`.
 
 ## Capabilities
 

@@ -28,7 +28,9 @@ redirect  = [digit] ( "<" | ">" | ">>" ) word
           | ( "&>" | "&>>" ) word
 ```
 
-- Redirects may appear anywhere in a command and apply left to right.
+- Redirects may appear anywhere in a command and apply left to right. Each names one file. They also
+  apply to the shell's own messages about the command: `nope 2>/dev/null` is silent.
+- A pipeline's status is that of the last command that failed, or 0.
 - A line may end after `|`, `&&` or `||`. The next line may also begin with `|`, in scripts; at a
   prompt, the first line has already run.
 - `#` at the start of a word begins a comment.

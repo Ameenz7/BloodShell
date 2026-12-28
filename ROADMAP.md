@@ -5,8 +5,8 @@
 | M0 Toolchain and platform investigation | **done** on Debian x86-64 |
 | M1 Lexer and parser | **done** for commands; code is parsed in M5 |
 | M2 Minimal shell | **done** on Debian x86-64 |
-| M3 Pipelines and redirections | next |
-| M4 Interactive editing | |
+| M3 Pipelines and redirections | **done** on Debian x86-64 |
+| M4 Interactive editing | next |
 | M5 Scripting | |
 | M6 Job control, structured pipelines, configuration | |
 | M7 macOS and Windows | |
