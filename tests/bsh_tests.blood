@@ -717,6 +717,10 @@ priv fn keep_table(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std
     s.type_in("$$t | select name kind\n")?
     s.expect("\x1b[?2004lname    kind\r\n\x1b[1;38;2;165;32;0mfolder\x1b[0m  dir\r\n")?
     s.expect("~ $$ ")?
+    // Rows keep their colours as well.
+    s.type_in("for r in t { $$r | select name }\n")?
+    s.expect("\x1b[?2004lname\r\n\x1b[1;38;2;165;32;0mfolder\x1b[0m\r\n")?
+    s.expect("~ $$ ")?
     // Its name is a command that would run, and so green.
     s.type_in("$$t")?
     s.expect("\x1b[32m$$t")?
@@ -817,12 +821,70 @@ test "tables in variables" {
             ("$$nope | first 1", "bsh: -c:1:1: `$$nope` is not defined\n2"),
             ("let t = $$(ls w | select nope); echo no", "bsh: there is no column `nope`; there are: name, kind, size, modified\nbsh: -c:1:9: stopped, because this failed with status 1\n1"),
             ("${get}if t == 'x' { }", "bsh: -c:1:65: cannot compare a table with text\n2"),
-            ("${get}for r in t { }", "bsh: -c:1:64: `for` needs a list, not a table; `lines(...)` splits text\n2"),
             ("ls w | to html", "bsh: to: expected `csv`, `json` or `text`\n2"),
             // A variable that names a program does so as before, also in front of a pipe.
             ("let c = 'echo'; $$c a; let d = 'true'; $$d | wc -l", "a\n0\n0"),
             // Only a whole pipeline is a value; anything more is what it prints.
             ("let t = $$(echo a; ls w | select name | first 1); echo \"$$t\"", "a\na b\n0"),
+        ]
+        for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
+    }
+}
+
+@tag("integration")
+test "rows and cells" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/w/sub")?
+        std.sys.Fs.write("${dir.path()}/w/a b", b"12345")?
+        std.sys.Fs.write("${dir.path()}/i.csv", b"item,unit price,code,count,in\npen,9.90,007,1,a\ncup,12.50,012,2,b\nbox,30,100,3,c\n")?
+        std.sys.Fs.write("${dir.path()}/p.json", b"[{\"n\":\"Sam\",\"age\":17,\"ok\":true},{\"n\":\"Ana\",\"age\":40,\"tags\":[1,{\"a\":null}]}]")?
+        let t = "let t = $$(from csv < i.csv); "
+        let j = "let t = $$(from json < p.json); "
+        let cases = [
+            // Rows.
+            ("${t}let r = t[0]; $$r; $$r | to json", "item  unit price  code  count  in\npen         9.90  007       1  a\n[\n  {\"item\": \"pen\", \"unit price\": 9.90, \"code\": \"007\", \"count\": 1, \"in\": \"a\"}\n]\n0"),
+            ("${t}let r = t[0]; $$r | select item | wc -l", "1\n0"),
+            ("${t}let u = $$($$t | first 1); if t[0] == u[0] and t[0] != t[1] and contains([t[1]], t[1]) { echo same }", "same\n0"),
+            // Cells, by both ways of asking, and what they are.
+            ("${t}let a = t[1]['unit price']; let b = t[1].code; let c = t[1].count + 1; let d = t[2].in; echo $$a $$b $$c $$d", "12.50 012 3 c\n0"),
+            ("${t}let name = 'item'; let i = 2; let a = t[i - 1][name]; let b = t[t.count - 1].item; echo $$a $$b", "cup box\n0"),
+            ("${t}if t[0].code == '007' and t[0]['unit price'] < 9.91 { echo typed }", "typed\n0"),
+            ("${t}if t[0].code == 7 { }", "bsh: -c:1:43: cannot compare text with a number; `number(...)` turns text into a number\n2"),
+            ("${j}let a = t[0].tags; let b = t[1].tags; let c = t[1].ok; if t[0].ok and c == '' { echo \"<$$a> $$b\" }", "<> [1,{\"a\":null}]\n0"),
+            // Directly on what a command or function gives.
+            ("${t}let x = $$($$t | where item == 'cup')[0].count; echo $$x", "2\n0"),
+            ("${t}fn last(t) { return t[t.count - 1] }; let x = last(t).item; echo $$x", "box\n0"),
+            // In conditions of `where`: a name after a dot is no column of the table there.
+            ("${t}$$t | where count >= t[1].count and item != t[2].item | select item", "cup\n0"),
+            // What a table knows.
+            ("${t}let n = t.count; let e = t.empty; let c = t.columns; echo $$n $$e; for x in c { echo -n \"[$$x]\" }; echo", "3 false\n[item][unit price][code][count][in]\n0"),
+            // Loops.
+            ("${t}for row in t { let n = row.item; let p = row['unit price'] * 2; echo \"$$n $$p\" }", "pen 19.80\ncup 25.00\nbox 60\n0"),
+            ("${t}for r in t { if r.count == 1 { continue }; let n = r.item; echo $$n; break }", "cup\n0"),
+            ("${t}for r in t { for s in t { if s.count < r.count { let a = r.item; let b = s.item; echo $$a $$b } } }", "cup pen\nbox pen\nbox cup\n0"),
+            // The loop goes over the table as it was, and changing a copy changes nothing.
+            ("${t}for r in t { set t = $$($$t | first 1); set r = 5; echo -n $$r }; let n = t.count; echo \" $$n\"", "555 1\n0"),
+            ("${t}let big = []; for r in t { if r.count > 1 { set big = big + [r] } }; let n = len(big); let x = big[1].item; echo $$n $$x", "2 box\n0"),
+            ("let t = $$(ls w | select name); for r in t { let n = r.name; echo \"<$$n>\" }", "<a b>\n<sub>\n0"),
+            // Empty tables.
+            ("let t = $$(ls w/sub | where true); for r in t { echo no }; let n = t.count; let e = t.empty; let c = t.columns; echo $$n $$e $$c", "0 true name kind size modified\n0"),
+            ("let t = $$(echo '[]' | from json); for r in t { echo no }; if t.empty and len(t.columns) == 0 { echo none }", "none\n0"),
+            ("let t = $$(ls w/sub | where true); let x = t[0]", "bsh: -c:1:44: there is no row 0; the table has 0, counted from 0\n2"),
+            // Mistakes, which `||` does not hide.
+            ("${t}let x = t[3]; echo no", "bsh: -c:1:39: there is no row 3; the table has 3, counted from 0\n2"),
+            ("${t}let x = t[-1]", "bsh: -c:1:39: there is no row -1; the table has 3, counted from 0\n2"),
+            ("${t}let x = t[0].nope", "bsh: -c:1:43: there is no column `nope`; there are: item, unit price, code, count, in\n2"),
+            ("${t}for r in t { let x = r['nope'] }", "bsh: -c:1:52: there is no column `nope`; there are: item, unit price, code, count, in\n2"),
+            ("${t}let x = t.item", "bsh: -c:1:40: `item` is a column, so take it from one row, as in `table[0].item`\n2"),
+            ("${t}let r = t[0]; echo $$r || echo no", "bsh: -c:1:49: `$$r` is a row; put the cell you need in a variable first, as in `let x = r.COLUMN`\n2"),
+            ("${t}let r = [t[0]]; echo $$r", "bsh: -c:1:51: `$$r` has a row in it\n2"),
+            ("${t}for r in t[0] { }", "bsh: -c:1:34: `for` needs a list or a table, not a row\n2"),
+            ("let x = [1]; let y = x.count", "bsh: -c:1:24: only a row or a table has `.count`, and this is a list\n2"),
+            ("${t}if t == t[0] { }", "bsh: -c:1:35: cannot compare a table with a row\n2"),
+            // In a command a dot is still only a dot.
+            ("let f = 'a'; echo $$f.bak \"$$f.item\"", "a.bak a.item\n0"),
         ]
         for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
     }

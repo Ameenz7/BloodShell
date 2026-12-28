@@ -70,6 +70,8 @@ fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
         .Number { .. } | .Fraction { .. } => {}
         .Text { .. } | .Output { .. } => mark_word(src, at, w.cur.pos, mut w.marks),
         .Name { name } => {
+            // After a dot any word is the name of a column.
+            if at > 0 && src[at - 1] == '.' { w.mark(at, .Variable); return true }
             w.mark(at, if is_reserved(name) || peek(src, w.cur.pos) == '(' { .Keyword } else { .Variable })
             if name == "try" { w.code = false; w.command = true; w.target = false }
         }

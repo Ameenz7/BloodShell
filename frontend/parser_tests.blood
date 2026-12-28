@@ -164,6 +164,14 @@ test "what binds to what" {
     expect("let x = a or b and not c == d", "let x = (a or (b and (not (c == d))))")
     expect("let x = (a or b) and c", "let x = ((a or b) and c)")
     expect("let x = -a[0] % 2 <= f(b)[1]", "let x = (((-a[0]) % 2) <= f(b)[1])")
+    expect("let x = -t[0].size * 2 + t.count", "let x = (((-t[0].size) * 2) + t.count)")
+    expect("let x = f(a).b['c'].d == $$(ls)[1].e", "let x = (f(a).b[[\"c\"]].d == [\"$$([ls])\"][1].e)")
+    // After a dot every word is a name, and a number keeps its point.
+    expect("let x = [r.in, r.try, r.not, 1.5]", "let x = [r.in, r.try, r.not, 1.5]")
+    expect("for r in t.columns { a }", "for r in t.columns { [a] }")
+    expect("ls | where size > t[0].size | first 1", "[ls] | [where] (size > t[0].size) | [first][1]")
+    // In a command a dot is only a dot.
+    expect("echo $$f.bak a.b", "[echo][$${f}.bak][a.b]")
     expect("let x = 1 < 2 < 3", "error 14: join comparisons with `and`")
 }
 
@@ -200,6 +208,11 @@ test "mistakes in code" {
         ("try ls", "error 0: `try` belongs in code, as in `if try COMMAND {`"),
         ("ls && let x = 1", "error 6: `let` cannot be used here"),
         ("let x = try a && b", "error 14: `try` takes one command; join two with `(try a) and (try b)`"),
+        ("let x = a.", "error 9: this has no meaning in code; put text in quotes"),
+        ("let x = a. b", "error 9: this has no meaning in code; put text in quotes"),
+        ("let x = .a", "error 8: expected a value"),
+        ("let x = a.b(1)", "error 11: unexpected `(`"),
+        ("set r.a = 1", "error 5: expected `=`"),
         ("a (b)", "error 2: unexpected `(`; quote it to use it in an argument"),
     ]
     for c in cases { expect(c.0, c.1) }
@@ -217,7 +230,7 @@ test "deep nesting is refused" {
     let src = ""
     for _ in 0..10000 { src.push("$$(") }
     assert tree(src).contains("nested too deeply")
-    for piece in ["(", "[", "-", "not ", "f(", "x[0]", "1+"] {
+    for piece in ["(", "[", "-", "not ", "f(", "x[0]", "x[0].a", "1+"] {
         let code = "let x = "
         for _ in 0..10000 { code.push(piece) }
         assert tree(code).starts_with("error")
@@ -251,7 +264,7 @@ test "random input never traps" (seed: u64) {
 /// The same with pieces of code. The colours are worked out too, from the same tokens.
 test "random code never traps" (seed: u64) {
     let pieces = ["let ", "set ", "x", " = ", "if ", "else ", "for ", "in ", "while ", "fn ", "f(", ")", "{ ", " }", "[", "]",
-        "try ", "not ", "and ", "1", "+", "-", ">", "==", "'a'", "\"$$x", "\"", "$$(", ",", ";", "\n", " | ", "||", "return ", "break", "#", "alias ", "alias x = "]
+        "try ", "not ", "and ", "1", "+", "-", ">", "==", "'a'", "\"$$x", "\"", "$$(", ",", ";", "\n", " | ", "||", ".x", ".try", "return ", "break", "#", "alias ", "alias x = "]
     let x = seed * 7919 + 1
     let trees: u64 = 0
     for _ in 0..5000 {

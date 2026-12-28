@@ -11,6 +11,7 @@ const TEXT: u8 = 5
 const JSON: u8 = 6
 const LIST: u8 = 7
 const TABLE: u8 = 8
+const ROW: u8 = 9
 
 pub fn Table.encode(t: Table) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
@@ -68,6 +69,7 @@ fn put_value(mut out: std.bytes.Bytes, v: Value) {
             for i in items { put_value(mut out, i) }
         }
         .Table { table } => put_table(mut out, table.view()),
+        .Row { row } => { out.push_byte(ROW); put_table(mut out, row.view()) }
     }
 }
 
@@ -143,6 +145,11 @@ fn Transfer.value(mut r: Transfer, src: [u8]) -> Value fails { Problem } {
             .List { items }
         }
         TABLE => .Table { table: std.Box.new(r.table_body(src)?) },
+        ROW => {
+            let t = r.table(src)?
+            if t.rows.len() != 1 { fail damaged() }
+            .Row { row: std.Box.new(t) }
+        }
         _ => fail damaged(),
     }
 }

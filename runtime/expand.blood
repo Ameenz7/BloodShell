@@ -70,6 +70,7 @@ fn build(sh: Shell, w: frontend.Word, assigning: bool, outputs: Vec<std.bytes.By
 
 /// Why a variable cannot be text.
 fn no_text(name: str, v: data.Value) -> str {
+    if v is .Row { .. } { return "`$$$name` is a row; put the cell you need in a variable first, as in `let x = $name.COLUMN`" }
     let .Table { table } = v else {
         return "`$$$name` is a list; use it as a whole argument, without quotes, or take one item with `let`"
     }
@@ -108,7 +109,7 @@ pub fn expand(mut sh: Shell, w: frontend.Word, assigning: bool, mut out: Vec<std
         match w.parts[0] {
             .Var { name, quoted: false } => if sh.value(name) is .Some(.List { items }) {
                 for v in items {
-                    let .Some(b) = v.to_bytes() else { fail Cut { flow: sh.mistake(w.at, "`$$$name` has a list in it").flow } }
+                    let .Some(b) = v.to_bytes() else { fail Cut { flow: sh.mistake(w.at, "`$$$name` has ${v.kind()} in it").flow } }
                     out.push(b)
                 }
                 return

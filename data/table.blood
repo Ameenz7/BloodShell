@@ -63,7 +63,7 @@ pub fn Table.sort_by(mut t: Table, name: str, descending: bool) fails { Problem 
     for r in 0..t.rows.len() {
         let v = t.rows[r].cells[c]
         if v is .Empty { continue }
-        if v is .List { .. } | .Json { .. } { fail Problem { message: "`$name` cannot be sorted: row ${r + 1} has ${v.kind()}" } }
+        if v is .List { .. } | .Table { .. } | .Row { .. } | .Json { .. } { fail Problem { message: "`$name` cannot be sorted: row ${r + 1} has ${v.kind()}" } }
         match first {
             .None => first = .Some(v.clone()),
             .Some(f) => if f.kind() != v.kind() {

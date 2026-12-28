@@ -72,6 +72,8 @@ A table can be kept in a variable, with its columns and the kinds of its values:
 ```bsh
 let big = $(ls | where size > 1000000)
 $big | sort-by size desc | first 5
+for row in big { let name = row.name; echo "$name" }
+let first = big[0].name
 ```
 
 Without such a command after them, `ls` and `ps` are the usual programs. See [pipelines with tables](docs/TABLES.md).

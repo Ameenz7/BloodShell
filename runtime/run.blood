@@ -146,22 +146,7 @@ fn run_code(mut sh: Shell, st: frontend.Statement) -> Flow
             }
             return run_block(mut sh, otherwise)
         }
-        .For { name, items, body, at } => {
-            let list = match eval(mut sh, items)? {
-                .List { items: list } => list,
-                v => fail sh.mistake(at, "`for` needs a list, not ${v.kind()}; `lines(...)` splits text"),
-            }
-            for item in list {
-                sh.enter_block()
-                if !sh.declare(name, item.clone()) {
-                    sh.leave_block()
-                    fail sh.mistake(at, "`$name` already exists; choose another name")
-                }
-                let flow = run_block(mut sh, body)
-                sh.leave_block()
-                if after_turn(mut sh, flow)? { break }
-            }
-        }
+        .For { name, items, body, at } => run_for(mut sh, name, items, body, at)?,
         .While { condition, at, body } => {
             while truth(mut sh, condition, at, "`while`")? {
                 let flow = run_block(mut sh, body)
@@ -181,6 +166,25 @@ fn run_code(mut sh: Shell, st: frontend.Statement) -> Flow
         _ => {}
     }
     .Continue
+}
+
+/// Runs `body` for each item of a list or row of a table.
+fn run_for(mut sh: Shell, name: str, items: frontend.Expr, body: Vec<frontend.Statement>, at: u64)
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let all = eval(mut sh, items)?
+    let .Some(turns) = all.length() else {
+        fail sh.mistake(at, "`for` needs a list or a table, not ${all.kind()}${if all is .Text { .. } { "; `lines(...)` splits text" } else { "" }}")
+    }
+    for n in 0..turns {
+        sh.enter_block()
+        if !sh.declare(name, all.part(n)) {
+            sh.leave_block()
+            fail sh.mistake(at, "`$name` already exists; choose another name")
+        }
+        let flow = run_block(mut sh, body)
+        sh.leave_block()
+        if after_turn(mut sh, flow)? { break }
+    }
 }
 
 /// Whether a loop ends after a turn that ended with `flow`. Fails if more than the loop ends.

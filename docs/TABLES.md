@@ -73,6 +73,36 @@ $big | to json > big.json
   columns is an error that says what to do.
 - `$(ls)` and `$(ps)` are the ordinary programs and so give text. For everything as a table write `$(ls | where true)`.
 
+## Rows and cells
+
+```bsh
+let big = $(ls | where size > 1000000)
+for row in big {
+    let name = row.name
+    if row.size > 1000000000 { echo "huge: $name" }
+}
+if not big.empty {
+    let first = big[0].name
+    echo "the first is $first"
+}
+```
+
+| | |
+|---|---|
+| `big[0]` | a row, counted from 0 |
+| `big[0].name`, `row.name` | a cell, with its type: `size` is a number |
+| `row["unit price"]` | a cell whose column is not a plain word, or whose name is in a variable: `row[column]` |
+| `for row in big { }` | each row in turn, of the table as it was when the loop began |
+| `big.count`, `big.empty` | how many rows there are, and whether there are none |
+| `big.columns` | the list of the names |
+
+- This is code, so it goes after `let`, `if`, `for` and so on. **In a command, `$row.name` is `$row` followed by `.name`**, as in `$file.bak`.
+  Use `let name = row.name` and then `$name`.
+- A row is a value: it can be kept, compared, put in a list, and given to a function. `$row | to json` treats it as a table of one row.
+- A row or column that does not exist is a mistake in code, which `try` and `||` do not hide.
+- `big.name` is an error, as a table has many names; for one column use `$($big | select name)`.
+- `count`, `empty` and `columns` belong to tables. In a row, `row.count` is the column of that name.
+
 ## Conditions
 
 `where` takes code, as `if` does: text is quoted, names have no `$`, and `>` compares. There are `== != < <= > >=`,
@@ -117,7 +147,7 @@ Giving text to a table command, as in `cat x | where a > 1`, is refused before a
 
 ## Limits
 
-- Single cells and rows cannot be taken out of a table yet, other than with `where`, `select` and `first`.
+- Cells and rows cannot be changed in place; make a new table with the commands above.
 - There are no units such as `1mb`.
 - A table is read completely before anything is shown, so it must have an end and fit in memory.
 - `ps` works only on Linux.

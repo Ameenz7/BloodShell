@@ -76,6 +76,7 @@ fn show_expr(e: Expr) -> str {
         .List { items } => "[${show_list(items)}]",
         .Call { call } => show_call(call),
         .Index { sides, .. } => "${show_expr(sides[0])}[${show_expr(sides[1])}]",
+        .Member { sides, .. } => "${show_expr(sides[0])}.${show_expr(sides[1])}",
         .Not { of, .. } => "(not ${show_expr(of[0])})",
         .Negative { of, .. } => "(-${show_expr(of[0])})",
         .Binary { op, sides, .. } => "(${show_expr(sides[0])} ${op.symbol()} ${show_expr(sides[1])})",

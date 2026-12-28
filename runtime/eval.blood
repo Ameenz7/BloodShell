@@ -68,21 +68,8 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
                 .None => fail sh.mistake(call.at, "`${call.name}` returned nothing"),
             }
         }
-        .Index { sides, at } => {
-            if item(mut sh, sides)? is .Some(v) { return v }
-            let list = eval(mut sh, sides[0])?
-            let index = eval(mut sh, sides[1])?
-            match (list, index) {
-                (.List { items }, .Number { value }) => {
-                    if value < 0 || value.to_u64() >= items.len() {
-                        fail sh.mistake(at, "there is no item $value; the list has ${items.len()}, counted from 0")
-                    }
-                    items[value.to_u64()].clone()
-                }
-                (.List { .. }, i) => fail sh.mistake(at, "a position must be a whole number, not ${if i is .Fraction { .. } { "a fraction" } else { i.kind() }}"),
-                (v, _) => fail sh.mistake(at, "only a list has items, and this is ${v.kind()}"),
-            }
-        }
+        .Index { sides, at } => indexed(mut sh, sides, at)?,
+        .Member { sides, at } => member(mut sh, sides, at)?,
         .Not { of, at } => .Bool { value: !truth(mut sh, of[0], at, "`not`")? },
         .Negative { of, at } => {
             let v = eval(mut sh, of[0])?
@@ -109,12 +96,35 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
     }
 }
 
+/// `value[index]`
+fn indexed(mut sh: Shell, sides: Vec<frontend.Expr>, at: u64) -> data.Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let found = if named(sh, sides[0]) is .Some((f, b, i)) && is_quiet(sides[1]) {
+        let index = eval(mut sh, sides[1])?
+        try sh.frames[f].blocks[b][i].value.at(index)
+    } else {
+        let whole = eval(mut sh, sides[0])?
+        let index = eval(mut sh, sides[1])?
+        try whole.at(index)
+    }
+    match found { .Ok(v) => v, .Err(why) => fail sh.mistake(at, why.message) }
+}
+
+/// `value.name`
+fn member(mut sh: Shell, sides: Vec<frontend.Expr>, at: u64) -> data.Value
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    let .Name { name, .. } = sides[1] else { fail sh.mistake(at, "expected a name") }
+    let found = if named(sh, sides[0]) is .Some((f, b, i)) { try sh.frames[f].blocks[b][i].value.member(name) }
+        else { let whole = eval(mut sh, sides[0])?; try whole.member(name) }
+    match found { .Ok(v) => v, .Err(why) => fail sh.mistake(at, why.message) }
+}
+
 /// Whether evaluating `e` leaves every variable as it is. A `$(...)` runs in a copy of the shell.
 fn is_quiet(e: frontend.Expr) -> bool {
     match e {
         .Number { .. } | .Fraction { .. } | .Bool { .. } | .Text { .. } | .Output { .. } | .Name { .. } | .Column { .. } => true,
         .List { items } => all_quiet(items),
-        .Index { sides, .. } | .Binary { sides, .. } => all_quiet(sides),
+        .Index { sides, .. } | .Member { sides, .. } | .Binary { sides, .. } => all_quiet(sides),
         .Not { of, .. } | .Negative { of, .. } => all_quiet(of),
         .Call { call } => frontend.is_native(call.name) && all_quiet(call.args),
         .Try { .. } => false,
@@ -126,30 +136,17 @@ fn all_quiet(list: Vec<frontend.Expr>) -> bool {
     true
 }
 
-/// Where the list is that `e` names, so that it can be used without copying it.
-fn named_list(sh: Shell, e: frontend.Expr) -> Option<(u64, u64, u64)> {
-    match e {
-        .Name { name, .. } => match sh.find(name) {
-            .Some((f, b, i)) => if sh.frames[f].blocks[b][i].value is .List { .. } { .Some((f, b, i)) } else { .None },
-            .None => .None,
-        },
-        _ => .None,
-    }
+/// Where the list, table or row is that `e` names, so that something in it can be used without copying all of it.
+fn named(sh: Shell, e: frontend.Expr) -> Option<(u64, u64, u64)> {
+    let .Name { name, .. } = e else { return .None }
+    let .Some((f, b, i)) = sh.find(name) else { return .None }
+    if sh.frames[f].blocks[b][i].value is .List { .. } | .Table { .. } | .Row { .. } { .Some((f, b, i)) } else { .None }
 }
 
-/// `list[index]` without copying the list. None if it has to be evaluated in the general way, which
-/// also reports what is wrong with it.
-fn item(mut sh: Shell, sides: Vec<frontend.Expr>) -> Option<data.Value>
-    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
-    let .Number { value: at } = (match sides[1] {
-        .Number { .. } | .Name { .. } | .Binary { .. } if is_quiet(sides[1]) && named_list(sh, sides[0]) is .Some(_) => eval(mut sh, sides[1])?,
-        _ => return .None,
-    }) else { return .None }
-    let .Some((f, b, i)) = named_list(sh, sides[0]) else { return .None }
-    match sh.frames[f].blocks[b][i].value {
-        .List { items } => if at >= 0 && at.to_u64() < items.len() { .Some(items[at.to_u64()].clone()) } else { .None },
-        _ => .None,
-    }
+/// The same for a list only.
+fn named_list(sh: Shell, e: frontend.Expr) -> Option<(u64, u64, u64)> {
+    let .Some((f, b, i)) = named(sh, e) else { return .None }
+    if sh.frames[f].blocks[b][i].value is .List { .. } { .Some((f, b, i)) } else { .None }
 }
 
 /// Does `set name = name + more` for lists by adding to the list in place, so that building a long
@@ -224,10 +221,9 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
         fail sh.mistake(call.at, "`$name` takes ${count(wanted, "argument")}, not ${call.args.len()}")
     }
     if name == "files" { return files(mut sh, call)? }
-    if name == "len" && named_list(sh, call.args[0]) is .Some((f, b, i)) {
-        if sh.frames[f].blocks[b][i].value is .List { items } { return .Number { value: items.len().to_i64() } }
+    if name == "len" && named(sh, call.args[0]) is .Some((f, b, i)) {
+        if sh.frames[f].blocks[b][i].value.length() is .Some(n) { return .Number { value: n.to_i64() } }
     }
-    if name == "len" && call.args[0] is .Name { name: of, .. } { if sh.table_size(of) is .Some(n) { return .Number { value: n.to_i64() } } }
     let first = present(eval(mut sh, call.args[0])?, name)
     if wanted == 1 {
         return match (name, first) {

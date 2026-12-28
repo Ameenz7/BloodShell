@@ -46,12 +46,13 @@ What scripts mean, and what happens when something fails, is in [SCRIPTING](SCRI
 ```text
 expr    = expr operator expr | "not" expr | "-" operand | operand
 operand = number [ "." digits ] | "true" | "false" | "'text'" | "\"text\"" | name | call | "$(" script ")"
-        | "[" [ expr { "," expr } ] "]" | "(" expr ")" | operand "[" expr "]" | "try" step
+        | "[" [ expr { "," expr } ] "]" | "(" expr ")" | operand "[" expr "]" | operand "." name | "try" step
 ```
 
 From loosest to tightest: `or`; `and`; `not`; `== != < <= > >=`; `+ -`; `* / %`. Comparisons do not chain.
 
 - Text must be quoted. A bare name is a variable, and `$name` outside quotes is an error.
+- After a `.` any word is a name, also `in` or `try`. It must follow the `.` directly.
 - `try` takes one pipeline or call, up to the end of the line, a `;`, a `)`, or the `{` of a condition's block.
 - A line can break after `=`, an operator or a comma, and inside `[ ]` and the brackets of a call.
 - Whole numbers have 64 bits, and fractions up to 100 digits. A result that does not fit is an error.

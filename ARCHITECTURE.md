@@ -79,6 +79,10 @@ in a private form (`data/transfer.blood`) that keeps everything, and not through
 goes through the other file, so a program cannot be mistaken for a table. `$big | ...` is one more source beside `ls` and `from`. The copy of the
 shell that runs the steps has the variable already.
 
+**A row is a table with one row** (`Value.Row`), so everything for tables works on it. What `x[i]`, `x.name` and `for` find in a value is decided in
+`data/parts.blood`, without the shell. `runtime` only evaluates the operands and says where a mistake is. It looks into a variable in place, as
+copying a table for each `big[i]` would make a loop take quadratic time.
+
 **The parser decides what works on tables**, in `frontend/tables.blood`. So `cat x | where a > 1` is refused before anything
 runs, and a pipeline without table commands takes the same path as before.
 

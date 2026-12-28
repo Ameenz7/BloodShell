@@ -89,6 +89,7 @@ fn next_code(src: [u8], mut cur: Cursor, mut start: u64) -> CodeToken fails { Pa
     }
     let known = std.bytes.of_str("=<>+-*/%()[]{},;")
     if std.bytes.find_byte(known, 0, known.len(), c) < known.len() { cur.pos += 1; return .Sign { sign: c } }
+    if c == '.' && is_name_start(d) { cur.pos += 1; return .Sign { sign: c } }
     if c == '&' && d == '&' { fail .Syntax { at: i, message: "in code, write `and` instead of `&&`" } }
     if c == '|' && d == '|' { fail .Syntax { at: i, message: "in code, write `or` instead of `||`" } }
     // These end the code after `where`, and are refused elsewhere.
@@ -221,11 +222,19 @@ fn Parser.operand(mut p: Parser, src: [u8]) -> Expr fails { ParseError } {
     }
     p.next(src)?
     let count: u64 = 0
-    while p.on('[') {
+    while p.on('[') || p.on('.') {
         let open = p.at
         count += 1
         if count > MAX_OPERATORS { fail .Syntax { at: open, message: "this expression is too long" } }
+        let dot = p.on('.')
         p.next(src)?
+        if dot {
+            // Any word, as nothing else can stand here: a column may be called `in`.
+            let name = match p.code { .Name { name } => name.clone(), _ => "" }
+            out = .Member { sides: [out, .Name { name, at: p.at }], at: p.at }
+            p.next(src)?
+            continue
+        }
         let index = p.expr(src, 0)?
         if !p.on(']') { p.expected("a closing `]`")? }
         out = .Index { sides: [out, index], at: open }

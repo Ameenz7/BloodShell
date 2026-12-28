@@ -1,0 +1,68 @@
+/// What is inside a value: the items of a list, the rows of a table and the cells of a row. Everything found is a
+/// copy, so changing it changes nothing it came from.
+namespace data
+
+/// How many items or rows there are. None if the value has neither.
+pub fn Value.length(v: Value) -> Option<u64> {
+    match v {
+        .List { items } => .Some(items.len()),
+        .Table { table } => .Some(table.view().rows.len()),
+        _ => .None,
+    }
+}
+
+/// Item or row `n`, which must be less than the length.
+pub fn Value.part(v: Value, n: u64) -> Value {
+    match v {
+        .List { items } => items[n].clone(),
+        .Table { table } => .Row { row: std.Box.new(Table { columns: table.view().columns.clone(), rows: [table.view().rows[n].clone()] }) },
+        _ => .Empty,
+    }
+}
+
+/// `v[index]`: an item by its position, a row by its position, or a cell by the name of its column.
+pub fn Value.at(v: Value, index: Value) -> Value fails { Problem } {
+    if v is .Row { row } {
+        let .Text { bytes } = index else {
+            fail Problem { message: "a cell of a row is found by the name of its column in quotes, not by ${index.kind()}" }
+        }
+        return row.view().cell_of(std.text.from_utf8_lossy(bytes.view_of()))?
+    }
+    let .Some(length) = v.length() else { fail Problem { message: "only a list or a table has items, and this is ${v.kind()}" } }
+    let .Number { value } = index else {
+        fail Problem { message: "a position must be a whole number, not ${if index is .Fraction { .. } { "a fraction" } else { index.kind() }}" }
+    }
+    if value < 0 || value.to_u64() >= length {
+        let (part, whole) = if v is .Table { .. } { ("row", "table") } else { ("item", "list") }
+        fail Problem { message: "there is no $part $value; the $whole has $length, counted from 0" }
+    }
+    v.part(value.to_u64())
+}
+
+/// `v.name`: a cell of a row, or what is known about a table. As a table's columns are not reached this way, a column
+/// may be called `count`.
+pub fn Value.member(v: Value, name: str) -> Value fails { Problem } {
+    match v {
+        .Row { row } => row.view().cell_of(name)?,
+        .Table { table } => match name {
+            "count" => .Number { value: table.view().rows.len().to_i64() },
+            "empty" => .Bool { value: table.view().rows.len() == 0 },
+            "columns" => {
+                let items: Vec<Value> = []
+                for c in table.view().columns { items.push(.Text { bytes: to_text(c) }) }
+                .List { items }
+            }
+            _ => {
+                if table.view().column(name) is .Some(_) { fail Problem { message: "`$name` is a column, so take it from one row, as in `table[0].$name`" } }
+                fail Problem { message: "a table has `count`, `columns` and `empty`, but no `$name`" }
+            }
+        },
+        _ => fail Problem { message: "only a row or a table has `.$name`, and this is ${v.kind()}" },
+    }
+}
+
+/// The cell in the only row of `t`.
+fn Table.cell_of(t: Table, name: str) -> Value fails { Problem } {
+    let c = t.need(name)?
+    t.rows[0].cells[c].clone()
+}

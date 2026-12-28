@@ -236,7 +236,7 @@ pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys
         if i < last { w.fds[1] = NEXT }
         let ends = i + frontend.table_run(p.commands, i)
         // A variable that is not followed by a table command could be the name of a program or a table to show.
-        if i == 0 && ends == 0 && sh.table_size(frontend.stored_table(p.commands[0])) is .Some(_) { ends = 1 }
+        if i == 0 && ends == 0 && sh.holds_table(frontend.stored_table(p.commands[0])) { ends = 1 }
         let stage = if ends > i { prepare_tables(mut sh, p.commands, i, ends, mut w, mut held) }
             else { prepare(mut sh, p.commands[i], last > 0, mut w, mut held) }
         i = std.num.max(ends, i + 1)

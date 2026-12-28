@@ -46,8 +46,10 @@ pub enum Expr {
     /// `$(...)`, as a word of that one part.
     Output { word: Word }
     Call { call: Call }
-    /// `sides` is the list and the position.
+    /// `sides` is the list, table or row, and the position or name.
     Index { sides: Vec<Expr>, at: u64 }
+    /// `a.b`. `sides` is `a`, and `b` as a `Name`: kept here it would make every expression larger, and loops a tenth slower.
+    Member { sides: Vec<Expr>, at: u64 }
     Not { of: Vec<Expr>, at: u64 }
     Negative { of: Vec<Expr>, at: u64 }
     Binary { op: Operator, sides: Vec<Expr>, at: u64 }

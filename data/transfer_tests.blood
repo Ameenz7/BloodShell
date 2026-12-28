@@ -10,6 +10,7 @@ priv fn sample() -> Table {
         Row { cells: [.Text { bytes: raw }, .Text { bytes: to_text("5") }] },
         Row { cells: [.Json { text: "[1, {\"b\": null}]" }, .Empty] },
         Row { cells: [.List { items: [.Number { value: 1 }, .List { items: [] }] }, .Table { table: std.Box.new(inner) }] },
+        Row { cells: [.Row { row: std.Box.new(Table { columns: ["y"], rows: [Row { cells: [.Bool { value: true }] }] }) }, .Empty] },
         Row { cells: [to_number("12345678901234567890") ?? .Empty, .Text { bytes: to_text("x".repeat(300)) }] },
     ] }
 }

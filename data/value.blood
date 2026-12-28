@@ -12,6 +12,8 @@ pub enum Value {
     List { items: Vec<Value> }
     /// A whole table. Like any value it belongs to whoever has it, and a copy shares nothing with it.
     Table { table: std.Box<Table> }
+    /// One row, as a table with only that row, so it keeps the names of its cells.
+    Row { row: std.Box<Table> }
     /// A cell without a value, such as a field that one object of a JSON list lacks.
     Empty
     /// JSON that a table can carry but nothing can compute with: a list, an object, or a number with too many digits.
@@ -27,12 +29,12 @@ pub fn to_text(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.o
 /// What the value is, to go into a message.
 pub fn Value.kind(v: Value) -> str {
     match v {
-        .Text { .. } => "text", .Number { .. } | .Fraction { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list", .Table { .. } => "a table",
+        .Text { .. } => "text", .Number { .. } | .Fraction { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list", .Table { .. } => "a table", .Row { .. } => "a row",
         .Empty => "an empty cell", .Json { text } => if text.starts_with("[") || text.starts_with("{") { "a nested value" } else { "a number with too many digits" },
     }
 }
 
-/// The value as part of a command or of text. A list has no such form, and a table only if it has one column: a line for
+/// The value as part of a command or of text. A list or a row has no such form, and a table only if it has one column: a line for
 /// each value, as for a program, without the last line break.
 pub fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
     match v {
@@ -40,7 +42,7 @@ pub fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
         .Number { value } => .Some(to_text("$value")),
         .Fraction { value } => .Some(to_text(value.view().to_text())),
         .Bool { value } => .Some(to_text("$value")),
-        .List { .. } => .None,
+        .List { .. } | .Row { .. } => .None,
         .Table { table } => {
             if table.view().columns.len() > 1 { return .None }
             let .Ok(out) = try table.view().lines() else { return .None }
@@ -74,6 +76,7 @@ pub fn same(a: Value, b: Value) -> bool {
             true
         }
         (.Table { table: x }, .Table { table: y }) => same_table(x.view(), y.view()),
+        (.Row { row: x }, .Row { row: y }) => same_table(x.view(), y.view()),
         (.Empty, .Empty) => true,
         (.Json { text: x }, .Json { text: y }) => x == y,
         _ => order_numbers(a, b) is .Some(.Equal),

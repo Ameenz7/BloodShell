@@ -32,7 +32,7 @@ echo "Hello, $name"
 
 ## Values
 
-Text, numbers, `true` and `false`, tables, and lists such as `["a", "b"]`, whose items are `list[0]`, `list[1]`...
+Text, numbers, `true` and `false`, tables, and lists such as `["a", "b"]`, whose items are `list[0]`, `list[1]`... Tables have [rows and cells](TABLES.md#rows-and-cells).
 
 | | |
 |---|---|
@@ -73,7 +73,7 @@ if count == 0 {
 }
 ```
 
-`while CONDITION { }` repeats, `break` leaves a loop and `continue` starts its next turn. `else` must be on the
+`for` goes over the items of a list or the rows of a table. `while CONDITION { }` repeats, `break` leaves a loop and `continue` starts its next turn. `else` must be on the
 same line as the `}`. A lone `}` ends the block even after a command; quote it to use it as an argument.
 
 ## Output of a command

@@ -1,0 +1,52 @@
+namespace data
+
+priv fn goods() -> Value {
+    .Table { table: std.Box.new(Table { columns: ["item", "unit price", "count"], rows: [
+        Row { cells: [.Text { bytes: to_text("pen") }, to_number("9.90") ?? .Empty, .Number { value: 7 }], mark: "fi" },
+        Row { cells: [.Text { bytes: to_text("007") }, .Empty, .Json { text: "[1]" }] },
+    ] }) }
+}
+
+
+priv fn why(r: Result<Value, Problem>) -> str { match r { .Ok(v) => "gave ${v.kind()}", .Err(p) => p.message.clone() } }
+
+test "rows and cells keep what they are" {
+    let t = goods()
+    assert t.length() == .Some(2)
+    let first = t.at(number(0))?
+    assert first.kind() == "a row" && first.length() is .None && first.to_bytes() is .None
+    assert first is .Row { row } && row.view().rows[0].mark == "fi" && row.view().columns.len() == 3
+    assert same(first, t.part(0)) && !same(first, t.part(1)) && !same(first, t)
+    assert first.member("item")? is .Text { .. }
+    // Exact, with its zero, and found by either way of asking.
+    assert first.at(text("unit price"))? is .Fraction { value } && value.view().to_text() == "9.90"
+    // A column's name comes before what tables know about themselves.
+    assert first.member("count")? is .Number { value: 7 }
+    let second = t.at(number(1))?
+    assert second.member("item")? is .Text { .. } && second.member("unit price")? is .Empty && second.member("count")? is .Json { .. }
+    let list: Value = .List { items: [number(4), first] }
+    assert list.length() == .Some(2) && same(list.at(number(1))?, t.part(0))
+}
+
+test "what a table knows about itself" {
+    let t = goods()
+    assert t.member("count")? is .Number { value: 2 } && t.member("empty")? is .Bool { value: false }
+    assert same(t.member("columns")?, .List { items: [text("item"), text("unit price"), text("count")] })
+    let none: Value = .Table { table: std.Box.new(Table.new(["a"])) }
+    assert none.member("count")? is .Number { value: 0 } && none.member("empty")? is .Bool { value: true }
+    assert same(none.member("columns")?, .List { items: [text("a")] })
+}
+
+test "parts that are not there" {
+    let t = goods()
+    let row = t.part(0)
+    std.test.assert_eq("past", why(try t.at(number(2))), "there is no row 2; the table has 2, counted from 0")
+    std.test.assert_eq("negative", why(try t.at(number(-1))), "there is no row -1; the table has 2, counted from 0")
+    std.test.assert_eq("text", why(try t.at(text("item"))), "a position must be a whole number, not text")
+    std.test.assert_eq("cell", why(try row.member("nope")), "there is no column `nope`; there are: item, unit price, count")
+    std.test.assert_eq("cell by number", why(try row.at(number(0))), "a cell of a row is found by the name of its column in quotes, not by a number")
+    std.test.assert_eq("column", why(try t.member("item")), "`item` is a column, so take it from one row, as in `table[0].item`")
+    std.test.assert_eq("other", why(try t.member("size")), "a table has `count`, `columns` and `empty`, but no `size`")
+    std.test.assert_eq("of text", why(try text("a").member("b")), "only a row or a table has `.b`, and this is text")
+    std.test.assert_eq("of a number", why(try number(1).at(number(0))), "only a list or a table has items, and this is a number")
+}

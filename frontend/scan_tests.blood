@@ -22,6 +22,7 @@ test "colour marks" {
         ("let n = f(a) > 1 # x", "Keyword:let Variable:n Keyword:f Variable:a Comment:# x"),
         ("if try ls > f { cat }", "Keyword:if Keyword:try Command:ls Operator:> Operator:{ Command:cat Operator:}"),
         ("if (try ls) and b {\nls }", "Keyword:if Keyword:try Command:ls Keyword:and Variable:b Command:ls Operator:}"),
+        ("let x = r.try.in + r.a\nls", "Keyword:let Variable:x Variable:r Variable:try Variable:in Variable:r Variable:a Command:ls"),
         ("f('x') || ls", "Keyword:f Quoted:'x' Operator:|| Command:ls"),
         ("echo { }", "Command:echo"),
         ("ls | where a > 1 | first 2 # x", "Command:ls Operator:| Keyword:where Variable:a Operator:| Keyword:first Comment:# x"),

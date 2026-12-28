@@ -6,7 +6,7 @@ namespace runtime
 enum Operation {
     List { paths: Vec<std.bytes.Bytes>, hidden: bool }
     Processes
-    /// The table in a variable.
+    /// The table or row in a variable.
     Stored { name: str }
     From { format: Format }
     Where { condition: frontend.Expr }
@@ -103,7 +103,7 @@ priv fn prepare_table_step(mut sh: Shell, c: frontend.Command, first: bool, last
     if !stored.is_empty() { named.words[0].parts = [.Text { bytes: std.bytes.of_str("$$$stored").clone(), quoted: true }] }
     let ready = open_command(mut sh, named, mut w, mut held)
     let .Ready { args } = ready else { return ready }
-    if !stored.is_empty() && sh.table_size(stored) is .None {
+    if !stored.is_empty() && !sh.holds_table(stored) {
         let why = match sh.value(stored) {
             .Some(.Text { .. }) => "`$$$stored` is text and not a table; `echo $$$stored | from json` or `from csv` can read one from it",
             .Some(v) => "`$$$stored` is ${v.kind()} and not a table",
@@ -147,7 +147,10 @@ fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken
                     table = found.table
                 }
                 .Processes => table = list_processes()?,
-                .Stored { name } => if sh.value(name) is .Some(.Table { table: held }) { table = held.get() },
+                .Stored { name } => match sh.value(name) {
+                    .Some(.Table { table: held }) | .Some(.Row { row: held }) => table = held.get(),
+                    _ => {}
+                },
                 .From { format } => {
                     let text = platform.read_all(0)?
                     table = if format == .Csv { data.from_csv(text)? } else { data.from_json(text)? }
@@ -270,6 +273,8 @@ fn find_columns(mut sh: Shell, t: data.Table, e: frontend.Expr, mut out: Vec<u64
         .List { items } => { for i in items { find_columns(mut sh, t, i, mut out)? } }
         .Call { call } => { for a in call.args { find_columns(mut sh, t, a, mut out)? } }
         .Index { sides, .. } | .Binary { sides, .. } => { for s in sides { find_columns(mut sh, t, s, mut out)? } }
+        // The name after the dot is a column of something else.
+        .Member { sides, .. } => find_columns(mut sh, t, sides[0], mut out)?,
         .Not { of, .. } | .Negative { of, .. } => find_columns(mut sh, t, of[0], mut out)?,
     }
 }
@@ -280,7 +285,7 @@ fn use_all(t: data.Table, mut out: Vec<u64>) {
 
 fn condition_at(e: frontend.Expr) -> u64 {
     match e {
-        .Name { at, .. } | .Column { at, .. } | .Index { at, .. } | .Not { at, .. } | .Negative { at, .. } | .Binary { at, .. } => at,
+        .Name { at, .. } | .Column { at, .. } | .Index { at, .. } | .Member { at, .. } | .Not { at, .. } | .Negative { at, .. } | .Binary { at, .. } => at,
         .Text { word } | .Output { word } => word.at,
         .Call { call } => call.at,
         _ => 0,

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rows and cells: `big[0]`, `big[0].name`, `row["unit price"]`, `for row in big { }`, and `big.count`, `big.columns`, `big.empty`.
 - Tables in variables: `let big = $(ls | where size > 1000000)`, then `$big | first 5`. Functions can take and return them.
 - `to text`. `from csv` and `from json` work without a table command after them.
 - **Changed:** `len($(ls | select name))` counts rows; it counted characters.

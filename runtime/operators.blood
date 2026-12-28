@@ -8,7 +8,7 @@ fn apply(op: frontend.Operator, a: data.Value, b: data.Value) -> data.Value fail
     // A table is compared with a table as such, and is otherwise its lines, if it has only one column.
     if (a is .Table { .. }) != (b is .Table { .. }) || (a is .Table { .. } && op == .Add) {
         let (x, y) = (a.as_text(), b.as_text())
-        if !(x is .Table { .. }) && !(y is .Table { .. }) { return apply(op, x, y)? }
+        if !(x is .Table { .. } | .Row { .. }) && !(y is .Table { .. } | .Row { .. }) { return apply(op, x, y)? }
     }
     if a is .Empty || b is .Empty {
         // An empty cell equals only empty text, and is neither less nor more than anything.

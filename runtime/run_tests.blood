@@ -229,7 +229,7 @@ test "values" {
         ("let x = len('né'); echo $$x", "2\n0"),
         ("let x = starts_with('abc', 'ab') and ends_with('abc', 'bc') and contains('abc', 'b') and contains([1, 2], 2); echo $$x", "true\n0"),
         ("for l in lines('a b\n\nc\n') { echo \"[$$l]\" }", "[a b]\n[]\n[c]\n0"),
-        ("for i in 'abc' { }", "bsh: t:1:5: `for` needs a list, not text; `lines(...)` splits text\n2"),
+        ("for i in 'abc' { }", "bsh: t:1:5: `for` needs a list or a table, not text; `lines(...)` splits text\n2"),
         ("for f in files('/bsh-nope/*') { echo no }; echo ok", "ok\n0"),
     ]
     for c in cases {
