@@ -91,7 +91,7 @@ priv fn label(argv: Vec<std.bytes.Bytes>) -> str {
 /// Runs `argv` to completion and returns what it wrote. Its stdin is the null device.
 pub fn capture(move argv: Vec<std.bytes.Bytes>) -> Captured needs { std.sys.Process } fails { LaunchError } {
     let program = label(argv)
-    // The batch call is the only capturing one in std 0.0.25 that takes raw-byte arguments.
+    // The batch call is the only capturing one in std that takes raw-byte arguments.
     let ran = try std.sys.run_bytes_batch([std.sys.RawCommand.new(move argv)], 1)
     match move ran {
         .Err(e) => fail launch_error(e, program),

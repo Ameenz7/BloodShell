@@ -1,11 +1,12 @@
 # Blood API audit
 
-Compiler: **blood 0.0.25** (store vintage `#e480e909`), pinned in `workspace.blood`.
+Compiler: **blood 0.0.26** (store vintage `#33f2e756`), pinned in `workspace.blood`. The audit was made with 0.0.25; for 0.0.26
+the signatures used here were compared, with no difference, and `./check.sh` passed.
 Host: Debian 13 (trixie), x86-64, clang 19.1.7. Blood is pre-alpha and promises no backward
 compatibility before 1.0, so redo this audit before changing the pin.
 
 Read any entry below with `blood show NAME` (source and docs). Signatures are in
-`~/.blood/toolchains/v0.0.25/share/skill/std.sig` and `pkg.sig`. Guides: `blood guide TOPIC`.
+`~/.blood/toolchains/v0.0.26/share/skill/std.sig` and `pkg.sig`. Guides: `blood guide TOPIC`.
 Website: <https://blood-lang.org/>, <https://blood-lang.org/llms.txt>.
 
 **Evidence:** *test* = covered by `./check.sh`. *probe* = ran once on this machine in throwaway code.

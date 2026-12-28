@@ -132,7 +132,7 @@ fn find_files(p: Pattern, from: u64, move base: std.bytes.Bytes, mut out: Vec<st
     let start = from
     while start < text.len() && text[start] == '/' { base.push_byte('/'); start += 1 }
     let end = std.bytes.find_byte(text, start, text.len(), '/')
-    // File names that are not UTF-8 cannot be listed by std 0.0.25.
+    // `Fs.list` takes only a directory whose name is UTF-8.
     let .Ok(dir) = try std.bytes.to_str(base.view_of()) else { return }
     let live = false
     for i in start..end { if p.wild[i] { live = true } }

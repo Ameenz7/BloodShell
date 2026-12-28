@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Built with Blood 0.0.26.
+
 ## 0.0.2
 
 - Commands inside `$(...)` are coloured while you type, like those outside.
