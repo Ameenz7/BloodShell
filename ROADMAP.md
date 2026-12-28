@@ -6,8 +6,8 @@
 | M1 Lexer and parser | **done** for commands; code is parsed in M5 |
 | M2 Minimal shell | **done** on Debian x86-64 |
 | M3 Pipelines and redirections | **done** on Debian x86-64 |
-| M4 Interactive editing | next |
-| M5 Scripting | |
+| M4 Interactive editing | **done** on Debian x86-64 |
+| M5 Scripting | next |
 | M6 Job control, structured pipelines, configuration | |
 | M7 macOS and Windows | |
 
@@ -34,4 +34,4 @@ Tested in `platform/process_tests.blood`.
   command would also end the shell. `fg`, `bg` and `jobs` stay in M6.
 - **Wildcards and `~` came with M2.** The plan did not place them.
 - **Variables other than exported ones** wait for `let` in M5.
-- **M4 first decides** between `pkg/terminal` and a small editor on `std.sys.Tty`.
+- **M4 uses only the key decoder of `pkg/terminal`**, with an editor of our own. See ARCHITECTURE.

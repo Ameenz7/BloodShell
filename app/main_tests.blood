@@ -7,7 +7,7 @@ priv fn words(argv: [str]) -> Vec<std.bytes.Bytes> {
 }
 
 test "command line" {
-    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Poll.Live, std.sys.Signals.Test, platform.Unix, std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Empty, std.sys.MemFs, platform.Unix, std.sys.Stdio.Capture } {
         std.sys.Fs.write("s.bsh", b"echo file\nexit 5\necho no\n")?
         assert dispatch(words(["s.bsh"])) == 5
         assert dispatch(words(["-c", "echo arg"])) == 0
@@ -20,5 +20,42 @@ test "command line" {
         assert std.sys.Stdio.Capture.stderr_text()? == "bsh: 2:5: unexpected `;`\n"
         assert dispatch(words(["missing.bsh"])) == 1
         assert dispatch(words(["-x"])) == 2
+    }
+}
+
+test "history entries survive being saved" {
+    for text in ["ls", "echo 'a\nb'", r"echo \n \\n \", "é\n\n"] {
+        assert !escape(text).contains("\n")
+        std.test.assert_eq(text, unescape(escape(text)), text)
+    }
+}
+
+test "where history is kept" {
+    let cases: Vec<(Vec<(str, str)>, Option<str>)> = [
+        ([("HOME", "/h")], .Some("/h/.local/state/bsh/history")),
+        ([("HOME", "/h"), ("XDG_STATE_HOME", "/s")], .Some("/s/bsh/history")),
+        ([("HOME", "/h"), ("BSH_HISTORY", "/x")], .Some("/x")),
+        ([("HOME", "/h"), ("BSH_HISTORY", "")], .None),
+        ([], .None),
+    ]
+    for c in cases { assert history_path(std.sys.EnvMap.from(c.0)?) == c.1 }
+}
+
+test "prompts" {
+    provide { platform.Unix } {
+        let sh = runtime.Shell.new(std.sys.EnvMap.from([])?, .Shared)
+        sh.status = 3
+        let cases = [
+            ("{status}> ", "[3] > "),
+            ("{red}x{reset} ", "\x1b[31mx\x1b[0m \x1b[0m"),
+            ("{nope} {", "{nope} {"),
+            ("a\nb\x1b[2J", "a\nb?[2J"),
+        ]
+        for c in cases {
+            assert sh.set("BSH_PROMPT", std.bytes.of_str(c.0))
+            std.test.assert_eq(c.0, prompt(sh, true), c.1)
+        }
+        assert sh.set("BSH_PROMPT", b"{red}x")
+        assert prompt(sh, false) == "x"
     }
 }

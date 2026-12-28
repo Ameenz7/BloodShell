@@ -1,0 +1,88 @@
+/// What the prompt says and how the line is coloured.
+namespace bsh
+
+const PROMPT: str = "{status}{dir} $$ "
+
+/// The prompt from `BSH_PROMPT`. In it, `{dir}` is the directory, `{status}` is `[N] ` after a
+/// failure and nothing otherwise, `{red}`, `{bold}` and so on set colours and `{reset}` ends them.
+/// Anything else is itself.
+fn prompt(sh: runtime.Shell, coloured: bool) -> str needs { platform.Unix } {
+    let template = sh.env.get("BSH_PROMPT") ?? PROMPT
+    let out = ""
+    let i: u64 = 0
+    while i < template.len() {
+        let open = std.text.find_byte_in(template, i, template.len(), '{')
+        let close = std.text.find_byte_in(template, open, template.len(), '}')
+        out = "$out${terminal_safe(template[i..open])}"
+        if close == template.len() { out = "$out${terminal_safe(template[open..close])}"; break }
+        let name = template[open + 1..close]
+        let part = match name {
+            "dir" => shown_directory(sh),
+            "status" => if sh.status == 0 { "" } else { "[${sh.status}] " },
+            _ => match prompt_colour(name) {
+                .Some(sgr) => if coloured { "\x1b[${sgr}m" } else { "" },
+                .None => {
+                    // Not a name: the brace is itself, and another may follow it.
+                    out = "$out{"
+                    i = open + 1
+                    continue
+                }
+            },
+        }
+        out = "$out$part"
+        i = close + 1
+    }
+    // Colours must not run on into the line.
+    if coloured && out.contains("\x1b") { "$out\x1b[0m" } else { out }
+}
+
+/// `text` without control characters other than line breaks: a directory's name must not be able to
+/// control the terminal.
+fn terminal_safe(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) { out.push_byte(if (b < 32 && b != '\n') || b == 127 { '?' } else { b }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn shown_directory(sh: runtime.Shell) -> str needs { platform.Unix } {
+    let dir = match platform.directory() {
+        .Some(d) => std.text.from_utf8_lossy(d.view_of()),
+        .None => "(deleted)",
+    }
+    let home = sh.env.get("HOME") ?? ""
+    if home.len() > 1 && (dir == home || dir.starts_with("$home/")) { dir = "~${dir[home.len()..dir.len()]}" }
+    terminal_safe(dir.replace("\n", "?"))
+}
+
+fn prompt_colour(name: str) -> Option<str> {
+    match name {
+        "reset" => .Some("0"), "bold" => .Some("1"), "dim" => .Some("2"),
+        "red" => .Some("31"), "green" => .Some("32"), "yellow" => .Some("33"), "blue" => .Some("34"),
+        "magenta" => .Some("35"), "cyan" => .Some("36"),
+        _ => .None,
+    }
+}
+
+/// The colours of `text`. A command is green if it would run and red if not.
+fn colours(sh: runtime.Shell, text: str) -> Vec<editor.Colour> needs { platform.Unix } {
+    let out: Vec<editor.Colour> = []
+    let src = std.bytes.of_str(text)
+    for m in frontend.marks(src) {
+        let sgr = match m.kind {
+            .Command => {
+                let known = match frontend.last_word(src[0..m.to]) {
+                    .Some(w) => runtime.is_command(sh, w.word),
+                    .None => false,
+                }
+                if known { "32" } else { "31" }
+            }
+            .Quoted => "33",
+            .Variable => "36",
+            .Operator => "1",
+            .Comment => "2",
+            .Error => "4;31",
+        }
+        out.push(editor.Colour { from: m.from, to: m.to, sgr })
+    }
+    out
+}

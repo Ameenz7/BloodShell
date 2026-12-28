@@ -1,0 +1,50 @@
+namespace frontend
+
+/// `kind:text` for each mark.
+priv fn shown(src: str) -> str {
+    let out = ""
+    for m in marks(std.bytes.of_str(src)) { out = "$out${m.kind}:${src[m.from..m.to]} " }
+    out.replace("MarkKind.", "").trim_end().clone()
+}
+
+test "colour marks" {
+    let cases = [
+        (r"ls -l | wc", "Command:ls Operator:| Command:wc"),
+        (r"A=$B cat 'x y' > f # note", "Variable:$$B Command:cat Quoted:'x y' Operator:> Comment:# note"),
+        (r"> f ls a", "Operator:> Command:ls"),
+        (r#"echo "a $X b"$?"#, "Command:echo Quoted:\"a  Variable:$$X Quoted: b\" Variable:$$?"),
+        (r"echo '$X' \$X ${Y}", "Command:echo Quoted:'$$X' Quoted:\\$$ Variable:$${Y}"),
+        (r"echo 'open", "Command:echo Quoted:'open"),
+        (r#"echo "open $X"#, "Command:echo Quoted:\"open  Variable:$$X"),
+        (r"echo `x`", "Command:echo Error:`x`"),
+        ("a\n# c\nb && c; d", "Command:a Comment:# c Command:b Operator:&& Command:c Operator:; Command:d"),
+        ("", ""),
+    ]
+    for c in cases { std.test.assert_eq(c.0, shown(c.0), c.1) }
+}
+
+test "the word being typed" {
+    let cases = [
+        ("", "word 0 command"),
+        ("ls", "word 1 command"),
+        ("ls ", "word 0"),
+        ("ls a b", "word 1"),
+        ("ls | gr", "word 1 command"),
+        ("A=1 l", "word 1 command"),
+        ("ls > f", "word 1"),
+        ("> f l", "word 1 command"),
+        ("echo 'a b", "word 1 quote 39"),
+        ("echo \"a 'b", "word 1 quote 34"),
+        ("echo x\"\"", "word 2"),
+        ("echo # not", "none"),
+        ("echo a\\", "none"),
+        ("echo `a", "none"),
+    ]
+    for c in cases {
+        let got = match last_word(std.bytes.of_str(c.0)) {
+            .None => "none",
+            .Some(w) => "word ${w.word.parts.len()}${if w.quote == 0 { "" } else { " quote ${w.quote}" }}${if w.command { " command" } else { "" }}",
+        }
+        std.test.assert_eq(c.0, got, c.1)
+    }
+}

@@ -1,0 +1,137 @@
+/// What an editor needs to know about source that is still being typed. It uses the same lexer as
+/// the parser, so the two cannot disagree.
+namespace frontend
+
+@derive(Copy, Eq, std.Show)
+pub enum MarkKind { Command, Quoted, Variable, Operator, Comment, Error }
+
+/// A stretch of source to be coloured. Plain arguments are not marked.
+@derive(Copy, Eq, std.Show)
+pub struct Mark { pub from: u64, pub to: u64, pub kind: MarkKind }
+
+/// The marks of `src`, in order and not overlapping. Text after an error is marked as one.
+pub fn marks(src: [u8]) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let cur = Cursor {}
+    let command = true
+    let target = false
+    while true {
+        let before = cur.pos
+        let at: u64 = 0
+        match try next_token(src, mut cur, mut at) {
+            .Err(e) => {
+                match e {
+                    .Incomplete { at: from, .. } => mark_word(src, from, src.len(), mut out),
+                    .Syntax { at: from, .. } => out.push(Mark { from, to: src.len(), kind: .Error }),
+                }
+                break
+            }
+            .Ok(tok) => {
+                let hash = std.bytes.find_byte(src, before, at, '#')
+                if hash < at { out.push(Mark { from: hash, to: at, kind: .Comment }) }
+                match tok {
+                    .End => break,
+                    .Newline => { command = true; target = false }
+                    .Word { word } => {
+                        if command && !target && assignment(word) is .None {
+                            out.push(Mark { from: at, to: cur.pos, kind: .Command })
+                            command = false
+                        } else {
+                            mark_word(src, at, cur.pos, mut out)
+                        }
+                        target = false
+                    }
+                    .Redirect { .. } => { out.push(Mark { from: at, to: cur.pos, kind: .Operator }); target = true }
+                    _ => { out.push(Mark { from: at, to: cur.pos, kind: .Operator }); command = true; target = false }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Marks the quotes and variables of the word in `from..to`, which may be unfinished.
+fn mark_word(src: [u8], from: u64, to: u64, mut out: Vec<Mark>) {
+    let i = from
+    let start = from
+    let quote: u8 = 0
+    while i < to {
+        let c = src[i]
+        if c == '$' && quote != '\'' {
+            let end = name_end(src, i + 1)
+            if end == i + 1 && peek(src, i + 1) == '?' { end = i + 2 }
+            if peek(src, i + 1) == '{' { end = std.num.min(std.bytes.find_byte(src, i, to, '}') + 1, to) }
+            if end > i + 1 {
+                if quote != 0 && start < i { out.push(Mark { from: start, to: i, kind: .Quoted }) }
+                out.push(Mark { from: i, to: end, kind: .Variable })
+                i = end
+                start = end
+                continue
+            }
+        } else if c == '\\' && quote != '\'' {
+            let end = std.num.min(i + 2, to)
+            if quote == 0 { out.push(Mark { from: i, to: end, kind: .Quoted }) }
+            i = end
+            continue
+        } else if quote == 0 && (c == '\'' || c == '"') {
+            quote = c
+            start = i
+        } else if quote != 0 && c == quote {
+            out.push(Mark { from: start, to: i + 1, kind: .Quoted })
+            quote = 0
+        }
+        i += 1
+    }
+    if quote != 0 && start < to { out.push(Mark { from: start, to, kind: .Quoted }) }
+}
+
+/// The word that ends where `src` does.
+pub struct LastWord {
+    /// Without parts if a new word would start here.
+    pub word: Word
+    /// The quote it is inside, or 0.
+    pub quote: u8
+    /// Whether it names a command, not an argument or a file.
+    pub command: bool
+}
+
+/// The word being typed at the end of `src`. None where there is no word, as in a comment, or
+/// where the source before it is wrong.
+pub fn last_word(src: [u8]) -> Option<LastWord> {
+    match try find_last(src, 0) {
+        .Ok(found) => found,
+        .Err(e) => {
+            // Inside quotes the word can only be read once they are closed.
+            let quote = peek(src, e.at())
+            if !(e is .Incomplete { .. }) || (quote != '\'' && quote != '"') { return .None }
+            let closed = std.bytes.Bytes.new()
+            closed.push_bytes(src)
+            closed.push_byte(quote)
+            (try find_last(closed.view_of(), quote)).ok() ?? .None
+        }
+    }
+}
+
+fn find_last(src: [u8], quote: u8) -> Option<LastWord> fails { ParseError } {
+    let cur = Cursor {}
+    let command = true
+    let target = false
+    while true {
+        let before = cur.pos
+        let at: u64 = 0
+        match next_token(src, mut cur, mut at)? {
+            .End => {
+                if std.bytes.find_byte(src, before, at, '#') < at { return .None }
+                return .Some(LastWord { word: Word { parts: [], at }, quote, command: command && !target })
+            }
+            .Word { word } => {
+                if cur.pos == src.len() { return .Some(LastWord { word, quote, command: command && !target }) }
+                if !target && assignment(word) is .None { command = false }
+                target = false
+            }
+            .Redirect { .. } => target = true,
+            _ => { command = true; target = false }
+        }
+    }
+    .None
+}

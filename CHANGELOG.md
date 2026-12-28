@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Line editing over several rows, history with search, Tab completion, colours and `BSH_PROMPT` (M4).
 - Fixed: Ctrl-C or Ctrl-Z could be lost, or hang the shell, while a pipeline was starting; opening a FIFO
   could not be interrupted; the terminal was not given back on exit or repaired after a crash; `bsh`
   started in the background did not wait; inherited descriptors 3 to 9 could not be used; exit statuses

@@ -18,6 +18,28 @@ It has `cd`, `echo`, `exit`, `export`, `pwd` and `unset`, pipes, redirects, `&&`
 `;`, quoting, `$NAME`, `~`, and
 the wildcards `*`, `?` and `[...]`. Ctrl-C stops the running program, not the shell.
 
+At the prompt you get colours, history, completion and editing over several lines:
+
+| Key | Does |
+|---|---|
+| Tab | completes a command or file; lists the choices if there are several |
+| Up, Down (Ctrl-P, Ctrl-N) | older and newer commands, or the row above and below |
+| Ctrl-R | searches the history; again for an older match, Esc to cancel |
+| Alt-Enter | starts a new row. Enter does too while a quote is open or the line ends in `\|` |
+| Ctrl-A, Ctrl-E, Alt-B, Alt-F | start and end of the row, a word back and forward |
+| Ctrl-W, Ctrl-U, Ctrl-K, then Ctrl-Y | cuts a word, to the start, to the end; puts it back |
+| Ctrl-L, Ctrl-C, Ctrl-D | clears the screen, drops the line, leaves the shell |
+
+Pasted text never runs until you press Enter.
+
+| Variable | Meaning |
+|---|---|
+| `BSH_PROMPT` | the prompt, such as `'{green}{dir}{reset} {status}$ '`. Colours: `red green yellow blue magenta cyan bold dim` |
+| `BSH_HISTORY` | the history file; empty for none. Normally `~/.local/state/bsh/history`, readable only by you |
+| `NO_COLOR` | turns colours off |
+
+A command that starts with a space is not saved. Settings last for the session: `export` them before starting `bsh`.
+
 ```text
 bsh                 start a shell, or run the script on standard input
 bsh FILE            run a script
@@ -49,7 +71,9 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 ## Known limits
 
 - No `&`, `$(...)`, here-documents, or scripting (`let`, `if`, functions).
-- No history, completion or line editing beyond the terminal's own.
+- No configuration file yet, no undo in the editor, and completion does not know the options of programs.
+- The history file is never shortened; the newest 10,000 entries are loaded.
+- After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
 - Ctrl-Z resumes the program at once, because there is no `fg` yet.
 - A pipeline that opens both ends of one FIFO, such as `echo x > p | cat p`, waits forever. Ctrl-C ends it.
 - Wildcards skip file names that are not UTF-8.

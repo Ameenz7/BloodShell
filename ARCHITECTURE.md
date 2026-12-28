@@ -7,12 +7,13 @@ What exists today, then the decisions that shape what comes next.
 | Package | Holds | Host access |
 |---|---|---|
 | `app` | the `bsh` command line and prompt (`namespace bsh`) | `Env`, `Fs`, `Stdio`; provides `platform.Unix` |
-| `frontend` | lexer, parser, syntax tree | none (`caps: []`) |
+| `editor` | the line being typed: keys, history, search, drawing | none used; `terminal` makes it declare `Env` and `ffi` |
+| `frontend` | lexer, parser, syntax tree, and what an editor asks about unfinished source | none (`caps: []`) |
 | `platform` | programs, pipes, redirect files, `PATH` lookup, the terminal, the current directory | `ffi` |
-| `runtime` | shell state, word expansion, built-ins, running scripts and pipelines | `Fs`, `Stdio`; needs `platform.Unix` |
+| `runtime` | shell state, word expansion, completion, built-ins, running scripts and pipelines | `Fs`, `Stdio`; needs `platform.Unix` |
 | `tests` | tests that need a real terminal, and the job-control proof | `ffi` |
 
-`terminal` (line editing) will be added when it has code. The planned `execution` package turned out
+The planned `execution` package turned out
 to be one file, `runtime/pipeline.blood`.
 
 ## Decisions
@@ -49,6 +50,20 @@ program that would empty the pipe has not started yet.
 
 **The shell's own descriptors are 10 and above**, clear of the 0 to 9 that scripts can name. Moving
 them into place in a program then cannot overwrite one still needed, as in `3>&1 1>&2 2>&3`.
+
+**The editor is ours, on Blood's key decoder.** `pkg/terminal` decodes keys and pastes well, and `editor`
+uses that. Its `Host` was not used: it takes over the terminal, handles suspending itself and draws in an
+area of fixed height, which conflicts with giving the terminal to jobs.
+
+**Keys go in and text comes out.** `editor` never touches a terminal. Its tests feed it bytes and check the
+result on Blood's `vt` emulator. `app` connects it to the real one.
+
+**Ctrl-C stays a signal while editing.** As a key, one pressed just after Enter would sit in the input and
+never reach the command. For the same reason the shell reads one byte at a time: the rest of what was typed
+ahead belongs to the program.
+
+**Colours and completion use the real lexer**, so they cannot disagree with the parser about quotes.
+Completion only adds text at the cursor and never rewrites what was typed.
 
 **Leaks are compile errors.** `Held` (open files) and `Job` (running programs) are `linear`: code that
 forgets to close or wait for them does not compile.

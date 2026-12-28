@@ -1,0 +1,184 @@
+/// Draws the prompt and the line below whatever is on the screen already.
+namespace editor
+
+/// A coloured stretch of the text: a sequence of SGR parameters such as `1;32`.
+pub struct Colour { pub from: u64, pub to: u64, pub sgr: str }
+
+/// Remembers just enough to draw over the last drawing.
+@derive(Copy)
+pub struct Screen {
+    cols: u64
+    rows: u64
+    /// How far the cursor is below the first drawn row.
+    below: u64 = 0
+}
+
+pub fn Screen.new(cols: u64, rows: u64) -> Screen { Screen { cols: std.num.max(cols, 2), rows: std.num.max(rows, 1) } }
+
+/// One row of the terminal. `full` says that the text goes on in the next one without a line break.
+struct Row { bytes: std.bytes.Bytes, full: bool = false }
+
+struct Layout { rows: Vec<Row>, col: u64 = 0, cols: u64, sgr: str = "", caret: (u64, u64) }
+
+fn Layout.row(mut p: Layout) -> u64 { p.rows.len() - 1 }
+
+fn Layout.next_row(mut p: Layout, full: bool) {
+    let i = p.row()
+    if !p.sgr.is_empty() { p.rows[i].bytes.push_str("\x1b[0m") }
+    p.rows[i].full = full
+    p.rows.push(Row { bytes: std.bytes.Bytes.new() })
+    if !p.sgr.is_empty() { p.rows[i + 1].bytes.push_str("\x1b[${p.sgr}m") }
+    p.col = 0
+}
+
+fn Layout.style(mut p: Layout, sgr: str) {
+    if p.sgr == sgr { return }
+    let i = p.row()
+    p.rows[i].bytes.push_str(if sgr.is_empty() { "\x1b[0m" } else { "\x1b[0;${sgr}m" })
+    p.sgr = sgr.clone()
+}
+
+/// Places one character, on the next row if it does not fit.
+fn Layout.put(mut p: Layout, piece: str) {
+    let c = piece.byte(0)
+    if c < 32 || c == 127 {
+        // Shown as `^X`, so that text can never control the terminal. A tab is shown as spaces.
+        if c == '\t' { for _ in 0..4 { p.put(" ") } } else {
+            p.put("^")
+            p.put(if c == 127 { "?" } else { std.text.from_utf8_lossy([c + 64]) })
+        }
+        return
+    }
+    let width = std.text.grapheme_width(piece)
+    if p.col + width > p.cols { p.next_row(true) }
+    let i = p.row()
+    p.rows[i].bytes.push_str(piece)
+    p.col += width
+}
+
+/// Lays out a prompt, which may contain colours.
+fn Layout.prompt(mut p: Layout, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' { p.next_row(false); i += 1; continue }
+        if text.byte(i) == 27 {
+            let end = i + 1
+            while end < text.len() && text.byte(end) != 'm' { end += 1 }
+            let row = p.row()
+            p.rows[row].bytes.push_str(text[i..std.num.min(end + 1, text.len())])
+            i = end + 1
+            continue
+        }
+        let next = std.text.next_grapheme(text, i)
+        p.put(text[i..next])
+        i = next
+    }
+}
+
+fn lay_out(cols: u64, prompt: str, text: str, caret: u64, colours: Vec<Colour>) -> Layout {
+    let p = Layout { rows: [Row { bytes: std.bytes.Bytes.new() }], cols, caret: (0, 0) }
+    p.prompt(prompt)
+    let at: u64 = 0
+    let c: u64 = 0
+    while true {
+        while c < colours.len() && colours[c].to <= at { c += 1 }
+        p.style(if c < colours.len() && colours[c].from <= at { colours[c].sgr.clone() } else { "" })
+        if at == caret {
+            // Past the last column the cursor belongs on the next row.
+            if p.col >= p.cols { p.next_row(true) }
+            p.caret = (p.row(), p.col)
+        }
+        if at >= text.len() { break }
+        if text.byte(at) == '\n' {
+            p.next_row(false)
+            p.style("")
+            p.put(">")
+            p.put(" ")
+            at += 1
+            continue
+        }
+        let next = std.text.next_grapheme(text, at)
+        p.put(text[at..next])
+        at = next
+    }
+    p.style("")
+    p
+}
+
+/// Adds to `out` what draws `text` after `prompt` over the last drawing, with the cursor at `caret`.
+pub fn Screen.draw(mut s: Screen, prompt: str, text: str, caret: u64, colours: Vec<Colour>, mut out: std.bytes.Bytes) {
+    let p = lay_out(s.cols, prompt, text, caret, colours)
+    // Terminals that know this pair show the change at once; others ignore it.
+    out.push_str("\x1b[?2026h")
+    s.to_top(mut out)
+    out.push_str("\x1b[J")
+    // More rows than the terminal has: those up to the cursor.
+    let first = if p.caret.0 >= s.rows { p.caret.0 + 1 - s.rows } else { 0 }
+    let last = std.num.min(p.rows.len(), first + s.rows) - 1
+    for i in first..last + 1 {
+        out.push_bytes(p.rows[i].bytes.view_of())
+        if i == last { break }
+        if !p.rows[i].full { out.push_str("\r\n") }
+        // Only a character moves the cursor on from a full row.
+        else if p.rows[i + 1].bytes.is_empty() { out.push_str(" \r") }
+    }
+    move_by(last - p.caret.0, 'A', mut out)
+    out.push_byte('\r')
+    move_by(p.caret.1, 'C', mut out)
+    out.push_str("\x1b[?2026l")
+    s.below = p.caret.0 - first
+}
+
+fn move_by(n: u64, way: u8, mut out: std.bytes.Bytes) {
+    if n == 0 { return }
+    out.push_str("\x1b[$n")
+    out.push_byte(way)
+}
+
+fn Screen.to_top(s: Screen, mut out: std.bytes.Bytes) {
+    move_by(s.below, 'A', mut out)
+    out.push_byte('\r')
+}
+
+/// Takes a new size. Terminals rewrap what is on the screen, which moves the first row.
+pub fn Screen.resize(mut s: Screen, cols: u64, rows: u64, prompt: str, text: str, caret: u64) {
+    s.cols = std.num.max(cols, 2)
+    s.rows = std.num.max(rows, 1)
+    s.below = std.num.min(lay_out(s.cols, prompt, text, caret, []).caret.0, s.rows - 1)
+}
+
+/// Starts a new drawing on the cursor's row. If a program left the cursor inside a row, that row is
+/// kept and marked: the spaces reach the next one only then.
+pub fn Screen.begin(mut s: Screen, mut out: std.bytes.Bytes) {
+    s.below = 0
+    out.push_str("\x1b[7m%\x1b[0m")
+    for _ in 1..s.cols { out.push_byte(' ') }
+    out.push_str("\r\x1b[J")
+}
+
+/// Clears the whole screen for a new drawing.
+pub fn Screen.clear(mut s: Screen, mut out: std.bytes.Bytes) {
+    s.below = 0
+    out.push_str("\x1b[H\x1b[2J")
+}
+
+/// `names` in columns, each row ending in a line break. At most `LISTED` are shown.
+pub fn Screen.columns(s: Screen, names: Vec<str>, mut out: std.bytes.Bytes) {
+    let n = std.num.min(names.len(), LISTED)
+    let widest: u64 = 0
+    for i in 0..n { widest = std.num.max(widest, std.text.str_width(names[i])) }
+    let across = std.num.max(s.cols / (widest + 2), 1)
+    let down = (n + across - 1) / across
+    for r in 0..down {
+        let i = r
+        while i < n {
+            out.push_str(names[i])
+            if i + down < n { for _ in std.text.str_width(names[i])..widest + 2 { out.push_byte(' ') } }
+            i += down
+        }
+        out.push_str("\r\n")
+    }
+    if names.len() > n { out.push_str("... and ${names.len() - n} more\r\n") }
+}
+
+const LISTED: u64 = 200

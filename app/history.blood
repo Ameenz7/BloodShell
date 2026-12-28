@@ -1,0 +1,55 @@
+/// The history file: one entry per line, with `\` and line breaks inside an entry escaped.
+namespace bsh
+
+/// How many entries are loaded.
+const KEPT: u64 = 10_000
+
+/// Where history is kept: `$BSH_HISTORY`, else in the directory for state files. None if there is
+/// no HOME, or if `BSH_HISTORY` is empty.
+fn history_path(env: std.sys.EnvMap) -> Option<str> {
+    if env.get("BSH_HISTORY") is .Some(path) { return if path.is_empty() { .None } else { .Some(path.clone()) } }
+    let state = env.get("XDG_STATE_HOME") ?? ""
+    if state.starts_with("/") { return .Some("$state/bsh/history") }
+    let home = env.get("HOME") ?? ""
+    if home.is_empty() { .None } else { .Some("$home/.local/state/bsh/history") }
+}
+
+fn escape(entry: str) -> str { entry.replace("\\", "\\\\").replace("\n", "\\n") }
+
+fn unescape(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == '\\' && i + 1 < line.len() {
+            i += 1
+            c = if line.byte(i) == 'n' { '\n' } else { line.byte(i) }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The newest entries of `path`, oldest first. A missing file is an empty history.
+fn load_history(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return out }
+    let lines = std.text.from_utf8_lossy(bytes).split("\n")
+    let from = if lines.len() > KEPT { lines.len() - KEPT } else { 0 }
+    for i in from..lines.len() { if !lines[i].is_empty() { out.push(unescape(lines[i])) } }
+    out
+}
+
+/// Makes the directory for `path`, for this user only.
+fn prepare_history(path: str) needs { std.sys.Fs } {
+    for i in 1..path.len() {
+        // What went wrong shows when the first entry is saved.
+        if path.byte(i) == '/' { std.sys.Fs.create_dir_mode(path[0..i].clone(), 448) ?? () }
+    }
+}
+
+/// Written in one piece, so that shells running at once do not mix their lines.
+fn save_entry(path: str, entry: str) needs { platform.Unix } fails { std.sys.IoError } {
+    platform.append_private(std.bytes.of_str(path), std.bytes.of_str("${escape(entry)}\n"))?
+}

@@ -48,7 +48,9 @@ Behaviour that would have caused bugs:
 | Watch SIGINT without dying | `std.sys.Signals` | test |
 | Wait for the keyboard or a signal | `std.sys.Poll` | test |
 | PTY | `pkg/pty` | test |
-| Key decoding, resize events, inline drawing | `pkg/terminal` | read |
+| Key and paste decoding | `terminal.next_event` | test |
+| Inline drawing, resize events | `terminal.Host`: not suitable next to job control | read |
+| Checking what a terminal would show | `pkg/vt` | test |
 | Full-screen UI, text input widget | `pkg/tui` | read |
 
 - `std.sys.Tty` takes an owned `Fd`. For stdin, use `std.os.from_raw(0)` and hand it back with
@@ -66,7 +68,7 @@ Behaviour that would have caused bugs:
 | `chdir` | `extern service` taking `std.ffi.CStr` | test |
 | `setenv` | not needed: the shell keeps an `EnvMap` and passes it to each child | test |
 | Spawning with arguments that are not UTF-8 (`ProcSys.spawn_attrs` takes `str`) | bind `execve` with arrays of `CStr` addresses | test |
-| SIGCHLD, SIGTSTP, SIGWINCH watching | `ProcSys.signal` can ignore them; watching needs `signalfd` through FFI | read |
+| SIGCHLD, SIGTSTP, SIGWINCH watching | `ProcSys.signal` can ignore them; watching works with `signalfd` through FFI | test |
 
 With those, a job was stopped, the terminal taken back, the job resumed, and Ctrl-C delivered to
 the job while its parent survived. **Job control is possible in Blood with no C source.**
@@ -93,4 +95,4 @@ builds need a Haswell or Zen CPU or newer, and `ProcSys` does not exist on Windo
 
 ## Not yet audited
 
-`Fs` metadata, concurrency under a REPL, `pkg/terminal` in practice.
+`Fs` metadata, concurrency under a REPL.

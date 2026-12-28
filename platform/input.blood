@@ -1,0 +1,81 @@
+/// The terminal as a source of keys, for the prompt.
+namespace platform
+
+const TIOCGWINSZ: u64 = 0x5413
+
+// Bits of `struct termios` on Linux. Its first four words are input, output, control and local
+// flags; the control characters start at byte 17.
+const IXON: u64 = 0o2000
+const ICANON: u64 = 0o2
+const ECHO: u64 = 0o10
+const IEXTEN: u64 = 0o100000
+
+/// Hands over keys as they are typed, without echo. Ctrl-C stays a signal: as a key, one pressed
+/// just after Enter would be left in the input and never reach the command. Enter still becomes a line
+/// break, for the same reason: what is typed ahead must suit the command.
+pub fn set_editing_modes(normal: std.sys.TtyMode) needs { Unix } {
+    let m = normal
+    m.words[0] &= ~IXON
+    m.words[1] &= ~((ICANON | ECHO | IEXTEN) << 32)
+    // VTIME (byte 22) = 0 and VMIN (byte 23) = 1: a read returns at the first byte.
+    m.words[2] = (m.words[2] & 0x0000_ffff_ffff_ffff) | (1u64 << 56)
+    set_terminal_modes(m)
+}
+
+/// Columns and rows; 80 by 24 if the terminal does not say.
+pub fn terminal_size() -> (u64, u64) needs { Unix } {
+    let size = WindowSize { rows: 0, cols: 0, width: 0, height: 0 }
+    let _ = Unix.ioctl(0, TIOCGWINSZ, mut size) ?? 0
+    (if size.cols == 0 { 80 } else { size.cols.to_u64() }, if size.rows == 0 { 24 } else { size.rows.to_u64() })
+}
+
+@derive(Copy, Eq)
+pub enum Wake { Input, Interrupt, Resize, Timeout }
+
+/// Waits for typing, Ctrl-C or a new window size, up to `ms` (-1: for ever).
+pub fn Terminal.wait(t: Terminal, ms: i32) -> Wake needs { Unix } fails { std.sys.IoError } {
+    try {
+        while true {
+            let batch = std.os.poll_batch(t.signals, std.os.POLLIN)
+            batch.items[1] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 }
+            let ready = Unix.poll(mut batch, std.ffi.CNfds.from_u64(2), ms) catch {
+                std.os.Errno { code } if code == std.os.EINTR => { continue }
+                _ => ?
+            }
+            if ready == 0 { return .Timeout }
+            // Ctrl-C has already discarded what was typed, so it goes first.
+            if batch.items[0].revents != 0 {
+                let info = std.os.SignalfdSiginfo { words: [0; 32] }
+                if (Unix.signalfd_read(t.signals, mut info, 128) ?? 0) == 128 {
+                    return if info.words[0] == SIGINT.to_u32() { .Interrupt } else { .Resize }
+                }
+                continue
+            }
+            return .Input
+        }
+        .Timeout
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+}
+
+/// Reads one byte, or none at the end of input. Reading more would take what was typed ahead for
+/// the next program.
+pub fn read_key_byte() -> Option<u8> needs { Unix } fails { std.sys.IoError } {
+    let buf: Vec<u8> = [0]
+    let n = Unix.read(0, mut buf) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+    if n == 0 { .None } else { .Some(buf[0]) }
+}
+
+/// Adds `text` to a file only this user can read, creating it if needed.
+pub fn append_private(path: [u8], text: [u8]) needs { Unix } fails { std.sys.IoError } {
+    let shown = std.text.from_utf8_lossy(path)
+    provide { std.mem.Arena } {
+        try {
+            let fd = Unix.open(std.ffi.CStr.from_bytes(path)?, O_WRONLY | O_CREAT | O_APPEND | std.os.O_CLOEXEC, 384)?
+            defer { let _ = Unix.close(fd) }
+            write_all(fd, text)?
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, shown),
+            std.Malformed { .. } => fail std.sys.io(.Invalid, shown),
+        }
+    }
+}

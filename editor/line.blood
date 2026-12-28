@@ -1,0 +1,273 @@
+/// The line being edited. Nothing here touches a terminal: keys go in, text comes out.
+namespace editor
+
+/// What the shell must do after a key. Everything else has been done.
+@derive(Copy, Eq, std.Show)
+pub enum Action { Edited, Enter, Complete, Clear, Leave }
+
+/// A search through the history with Ctrl-R.
+struct Search {
+    query: str
+    /// The entry shown; the number of entries if none is.
+    at: u64
+    /// Whether nothing (more) was found.
+    missed: bool = false
+    /// What to go back to.
+    text: str
+    caret: u64
+}
+
+pub struct Line {
+    /// May be several lines.
+    pub text: str = ""
+    /// A byte offset in `text`, always between characters.
+    pub caret: u64 = 0
+    history: Vec<str>
+    /// Which entry is shown; the number of entries for the new line.
+    at: u64
+    /// The new line, while an older one is shown.
+    draft: str = ""
+    /// What Ctrl-K, Ctrl-U, Ctrl-W and the like removed last, for Ctrl-Y.
+    removed: str = ""
+    search: Option<Search> = .None
+}
+
+pub fn Line.new(move history: Vec<str>) -> Line {
+    let at = history.len()
+    Line { history, at }
+}
+
+/// Starts a new line.
+pub fn Line.reset(mut l: Line) {
+    l.show("")
+    l.at = l.history.len()
+    l.search = .None
+}
+
+/// Adds an entry, and returns whether it is worth saving: not blank, not the same as the last, and
+/// not hidden by a space in front.
+pub fn Line.remember(mut l: Line, text: str) -> bool {
+    if text.trim().is_empty() || text.starts_with(" ") { return false }
+    let n = l.history.len()
+    if n > 0 && l.history[n - 1] == text { return false }
+    l.history.push(text.clone())
+    true
+}
+
+/// The query while searching, and whether it found nothing (more).
+pub fn Line.searching(l: Line) -> Option<(str, bool)> {
+    match l.search { .Some(s) => .Some((s.query.clone(), s.missed)), .None => .None }
+}
+
+fn Line.show(mut l: Line, text: str) {
+    l.text = text.clone()
+    l.caret = text.len()
+}
+
+pub fn Line.insert(mut l: Line, text: str) {
+    l.text = "${l.text[0..l.caret]}$text${l.text[l.caret..l.text.len()]}"
+    l.caret += text.len()
+}
+
+/// Inserts pasted text. Terminals send line breaks in it as `\r`.
+pub fn Line.paste(mut l: Line, raw: str) {
+    l.accept()
+    l.insert(raw.replace("\r\n", "\n").replace("\r", "\n"))
+}
+
+fn Line.remove(mut l: Line, from: u64, to: u64, keep: bool) {
+    if from == to { return }
+    if keep { l.removed = l.text[from..to].clone() }
+    l.text = "${l.text[0..from]}${l.text[to..l.text.len()]}"
+    l.caret = from
+}
+
+fn Line.left(l: Line) -> u64 { if l.caret == 0 { 0 } else { std.text.prev_grapheme(l.text, l.caret) } }
+
+fn Line.right(l: Line) -> u64 {
+    if l.caret == l.text.len() { l.caret } else { std.text.next_grapheme(l.text, l.caret) }
+}
+
+/// Letters, digits and everything outside ASCII.
+fn in_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c >= 128 }
+
+fn Line.word_left(l: Line) -> u64 {
+    let i = l.caret
+    while i > 0 && !in_word(l.text.byte(i - 1)) { i -= 1 }
+    while i > 0 && in_word(l.text.byte(i - 1)) { i -= 1 }
+    i
+}
+
+fn Line.word_right(l: Line) -> u64 {
+    let i = l.caret
+    while i < l.text.len() && !in_word(l.text.byte(i)) { i += 1 }
+    while i < l.text.len() && in_word(l.text.byte(i)) { i += 1 }
+    i
+}
+
+/// The start of what Ctrl-W removes: back to a space.
+fn Line.space_left(l: Line) -> u64 {
+    let i = l.caret
+    while i > 0 && std.text.is_ascii_space(l.text.byte(i - 1)) { i -= 1 }
+    while i > 0 && !std.text.is_ascii_space(l.text.byte(i - 1)) { i -= 1 }
+    i
+}
+
+/// The start of the row that `at` is in.
+fn Line.row_start(l: Line, at: u64) -> u64 {
+    let i = at
+    while i > 0 && l.text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+fn Line.row_end(l: Line, at: u64) -> u64 {
+    let i = at
+    while i < l.text.len() && l.text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// Moves to the same column of the row from `start` to `end`.
+fn Line.to_row(mut l: Line, start: u64, end: u64) {
+    let column = std.text.str_width(l.text[l.row_start(l.caret)..l.caret])
+    let i = start
+    while i < end {
+        let next = std.text.next_grapheme(l.text, i)
+        if std.text.str_width(l.text[start..next]) > column { break }
+        i = next
+    }
+    l.caret = i
+}
+
+fn Line.up(mut l: Line) {
+    let start = l.row_start(l.caret)
+    if start > 0 { l.to_row(l.row_start(start - 1), start - 1); return }
+    if l.at == 0 { return }
+    if l.at == l.history.len() { l.draft = l.text.clone() }
+    l.at -= 1
+    l.show(l.history[l.at].clone())
+}
+
+fn Line.down(mut l: Line) {
+    let end = l.row_end(l.caret)
+    if end < l.text.len() { l.to_row(end + 1, l.row_end(end + 1)); return }
+    if l.at >= l.history.len() { return }
+    l.at += 1
+    l.show(if l.at == l.history.len() { l.draft.clone() } else { l.history[l.at].clone() })
+}
+
+/// Ends a search, keeping what it found.
+fn Line.accept(mut l: Line) { l.search = .None }
+
+/// Shows the newest entry before `below` that contains `query`. With none, the last one stays.
+fn Line.find(mut l: Line, mut s: Search, below: u64) {
+    s.missed = false
+    let i = below
+    while i > 0 {
+        i -= 1
+        if (try l.history[i].find(s.query)) is .Ok(at) {
+            s.at = i
+            l.at = i
+            l.show(l.history[i].clone())
+            l.caret = at
+            return
+        }
+    }
+    s.missed = true
+}
+
+/// Handles a key during a search. False if the key ends it and still has to be handled.
+fn Line.search_key(mut l: Line, move s: Search, code: u32, ctrl: bool, typed: str) -> bool {
+    let n = l.history.len()
+    if ctrl && code == 'r' {
+        l.find(mut s, s.at)
+    } else if (ctrl && code == 'g') || code == terminal.KEY_ESCAPE {
+        l.show(s.text)
+        l.caret = s.caret
+        l.at = n
+        return true
+    } else if code == terminal.KEY_BACKSPACE {
+        if !s.query.is_empty() { s.query = s.query[0..std.text.prev_grapheme(s.query, s.query.len())].clone() }
+        if !s.query.is_empty() { l.find(mut s, n) }
+    } else if !typed.is_empty() {
+        s.query = "${s.query}$typed"
+        // The entry shown may still fit.
+        l.find(mut s, std.num.min(s.at + 1, n))
+    } else {
+        return false
+    }
+    l.search = .Some(s)
+    true
+}
+
+/// Handles one key. `code` and `mods` are as in `terminal.Event.Key`.
+pub fn Line.key(mut l: Line, code: u32, mods: u8) -> Action {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let alt = mods & terminal.MOD_ALT != 0
+    let typed = if ctrl || alt || code < 32 || code == 127 || (code >= 57344 && code <= 63743) { "" } else { char_text(code) }
+    if std.mem.replace(mut l.search, .None) is .Some(s) {
+        if l.search_key(move s, code, ctrl, typed) { return .Edited }
+    }
+    let end = l.text.len()
+    if ctrl {
+        match code {
+            'a' => l.caret = l.row_start(l.caret),
+            'b' => l.caret = l.left(),
+            'd' => {
+                if end == 0 { return .Leave }
+                l.remove(l.caret, l.right(), false)
+            }
+            'e' => l.caret = l.row_end(l.caret),
+            'f' => l.caret = l.right(),
+            'k' => {
+                let to = l.row_end(l.caret)
+                l.remove(l.caret, if to == l.caret { l.right() } else { to }, true)
+            }
+            'l' => return .Clear,
+            'n' => l.down(),
+            'p' => l.up(),
+            'r' => {
+                if l.at == l.history.len() { l.draft = l.text.clone() }
+                l.search = .Some(Search { query: "", at: l.history.len(), text: l.text.clone(), caret: l.caret })
+            }
+            'u' => l.remove(l.row_start(l.caret), l.caret, true),
+            'w' => l.remove(l.space_left(), l.caret, true),
+            'y' => { let r = l.removed.clone(); l.insert(r) }
+            x if x == terminal.KEY_LEFT => l.caret = l.word_left(),
+            x if x == terminal.KEY_RIGHT => l.caret = l.word_right(),
+            x if x == terminal.KEY_DELETE => l.remove(l.caret, l.word_right(), true),
+            _ => {}
+        }
+        return .Edited
+    }
+    if alt {
+        match code {
+            x if x == 'b' || x == terminal.KEY_LEFT => l.caret = l.word_left(),
+            'd' => l.remove(l.caret, l.word_right(), true),
+            x if x == 'f' || x == terminal.KEY_RIGHT => l.caret = l.word_right(),
+            x if x == terminal.KEY_BACKSPACE => l.remove(l.word_left(), l.caret, true),
+            x if x == terminal.KEY_ENTER => l.insert("\n"),
+            _ => {}
+        }
+        return .Edited
+    }
+    match code {
+        x if x == terminal.KEY_ENTER => return .Enter,
+        x if x == terminal.KEY_TAB => return .Complete,
+        x if x == terminal.KEY_BACKSPACE => l.remove(l.left(), l.caret, false),
+        x if x == terminal.KEY_DELETE => l.remove(l.caret, l.right(), false),
+        x if x == terminal.KEY_LEFT => l.caret = l.left(),
+        x if x == terminal.KEY_RIGHT => l.caret = l.right(),
+        x if x == terminal.KEY_UP => l.up(),
+        x if x == terminal.KEY_DOWN => l.down(),
+        x if x == terminal.KEY_HOME => l.caret = l.row_start(l.caret),
+        x if x == terminal.KEY_END => l.caret = l.row_end(l.caret),
+        _ => l.insert(typed),
+    }
+    .Edited
+}
+
+fn char_text(code: u32) -> str {
+    let out = ""
+    out.push_char(std.text.Char.check(code) ?? '?')
+    out
+}

@@ -29,7 +29,7 @@ fn run_all(name: str, src: [u8]) -> u8 needs { std.sys.Env, std.sys.Fs, platform
 
 /// Runs one `bsh` command line and returns the exit status.
 pub fn dispatch(args: Vec<std.bytes.Bytes>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Poll, platform.Unix, std.sys.Signals, std.sys.Stdio } {
+    needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdio } {
     let first = if args.len() == 0 { "" } else { std.text.from_utf8_lossy(args[0].view_of()) }
     try {
         if args.len() == 0 {
@@ -50,6 +50,6 @@ pub fn dispatch(args: Vec<std.bytes.Bytes>) -> u8
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     provide { platform.Unix } { dispatch(std.os.args_bytes()) }
 }

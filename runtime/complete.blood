@@ -1,0 +1,108 @@
+/// Tab completion. It only ever adds text at the cursor, and never changes what was typed.
+namespace runtime
+
+pub struct Completion {
+    /// What to add, quoted as the place needs.
+    pub insert: str
+    /// Every name that fits, sorted.
+    pub names: Vec<str>
+}
+
+const BUILTINS: [str; 6] = ["cd", "echo", "exit", "export", "pwd", "unset"]
+
+/// Whether `name` would run if used as a command.
+pub fn is_command(sh: Shell, name: frontend.Word) -> bool needs { platform.Unix } {
+    let .Ok(text) = try expand_value(sh, name) else { return false }
+    if is_builtin(shown(text)) { return true }
+    let path = sh.env.get_bytes("PATH") ?? std.bytes.Bytes.new()
+    (try platform.find_program(text.view_of(), path.view_of())) is .Ok(_)
+}
+
+/// Completes the word that ends at `at` in `src`.
+pub fn complete(sh: Shell, src: [u8], at: u64) -> Completion needs { std.sys.Fs, platform.Unix } {
+    let none = Completion { insert: "", names: [] }
+    let .Some(last) = frontend.last_word(src[0..at]) else { return none }
+    if last.quote != '\'' && ends_in_dollar(src[0..at]) { return none }
+    let .Ok(typed) = try expand_value(sh, last.word) else { return none }
+    let .Ok(text) = try std.bytes.to_str(typed.view_of()) else { return none }
+    let cut: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '/' { cut = i + 1 } }
+    let dir = text[0..cut]
+    let prefix = text[cut..text.len()]
+
+    let names: Vec<str> = []
+    if last.command && cut == 0 { find_commands(sh, prefix, mut names) } else {
+        find_names(dir, prefix, last.command, mut names)
+    }
+    names.sort()
+    names.dedup()
+    if names.len() == 0 { return none }
+
+    let common = names[0].clone()
+    for n in names { common = common[0..shared(common, n)].clone() }
+    let insert = quoted(common[prefix.len()..common.len()], last.quote)
+    if names.len() == 1 && !common.ends_with("/") {
+        // Finish the word, unless its closing quote is there already.
+        let quote = if last.quote == 0 { "" } else if last.quote == '"' { "\"" } else { "'" }
+        if last.quote == 0 || at >= src.len() || src[at] != last.quote { insert = "$insert$quote " }
+    }
+    Completion { insert, names }
+}
+
+/// Whether `src` ends in a `$` that is not escaped. A name added after it would become a variable.
+fn ends_in_dollar(src: [u8]) -> bool {
+    if src.len() == 0 || src[src.len() - 1] != '$' { return false }
+    let i = src.len() - 1
+    while i > 0 && src[i - 1] == '\\' { i -= 1 }
+    (src.len() - 1 - i) % 2 == 0
+}
+
+fn find_commands(sh: Shell, prefix: str, mut names: Vec<str>) needs { std.sys.Fs, platform.Unix } {
+    for b in BUILTINS { if b.starts_with(prefix) { names.push(b.clone()) } }
+    for dir in (sh.env.get("PATH") ?? "").split(":") {
+        if dir.is_empty() { continue }
+        let .Ok(entries) = try std.sys.Fs.list(dir) else { continue }
+        for e in entries {
+            if fits(e.name, prefix) && platform.can_run(std.bytes.of_str("$dir/${e.name}")) { names.push(e.name.clone()) }
+        }
+    }
+}
+
+/// Files in `dir`; directories end in `/`. With `runnable`, only those and programs.
+fn find_names(dir: str, prefix: str, runnable: bool, mut names: Vec<str>) needs { std.sys.Fs, platform.Unix } {
+    let .Ok(entries) = try std.sys.Fs.list(if dir.is_empty() { "." } else { dir }) else { return }
+    for e in entries {
+        if !fits(e.name, prefix) { continue }
+        let path = "$dir${e.name}"
+        if platform.is_directory(std.bytes.of_str(path)) { names.push("${e.name}/") }
+        else if !runnable || platform.can_run(std.bytes.of_str(path)) { names.push(e.name.clone()) }
+    }
+}
+
+/// Hidden files must be asked for, and names that would garble the line are left out.
+fn fits(name: str, prefix: str) -> bool {
+    if !name.starts_with(prefix) || (name.starts_with(".") && !prefix.starts_with(".")) { return false }
+    for i in 0..name.len() { if name.byte(i) < 32 || name.byte(i) == 127 { return false } }
+    true
+}
+
+/// How much of `a` and `b` is the same, in whole characters.
+fn shared(a: str, b: str) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a.byte(n) == b.byte(n) { n += 1 }
+    while !a.is_char_boundary(n) { n -= 1 }
+    n
+}
+
+/// `text` written so that it means itself inside `quote` (0 for none).
+fn quoted(text: str, quote: u8) -> str {
+    let special = match quote { 0 => " |&;<>()$$`\\\"'*?[]{}~#!", '"' => "$$`\\\"", _ => "" }
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if quote == '\'' && c == '\'' { out.push_str("'\\''"); continue }
+        if std.bytes.find_byte(std.bytes.of_str(special), 0, special.len(), c) < special.len() { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

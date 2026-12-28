@@ -1,76 +1,184 @@
-/// The interactive prompt. The terminal does the line editing until M4.
+/// The interactive shell: reads lines with the editor and runs them.
 namespace bsh
 
-enum Input { Line { text: std.bytes.Bytes }, Interrupted, End }
+enum Entry { Text { text: str }, Interrupted, End }
 
-/// Waits for a line or Ctrl-C.
-fn read_line(mut poller: std.sys.Poller, signals: std.sys.SignalWatcher) -> Input
-    needs { std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
-    let line = std.bytes.Bytes.new()
-    let ready: Vec<std.sys.PollEvent> = []
+struct Session {
+    sh: runtime.Shell
+    line: editor.Line
+    screen: editor.Screen
+    keys: editor.Keys
+    coloured: bool
+}
+
+fn write_screen(out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes(out)?
+}
+
+fn Session.prompt(s: Session) -> str needs { platform.Unix } {
+    match s.line.searching() {
+        .Some((query, missed)) => "${if missed { "no more" } else { "search" }} `${terminal_safe(query)}`: ",
+        .None => prompt(s.sh, s.coloured),
+    }
+}
+
+/// Draws the line; without colours of what might still change once it is `done`.
+fn Session.draw(mut s: Session, done: bool, mut out: std.bytes.Bytes) needs { platform.Unix } {
+    let marks = if s.coloured { colours(s.sh, s.line.text) } else { [] }
+    let shown = s.prompt()
+    s.screen.draw(shown, s.line.text, if done { s.line.text.len() } else { s.line.caret }, marks, mut out)
+}
+
+fn Session.complete(mut s: Session, mut out: std.bytes.Bytes) needs { std.sys.Fs, platform.Unix } {
+    let found = runtime.complete(s.sh, std.bytes.of_str(s.line.text), s.line.caret)
+    s.line.insert(found.insert)
+    if !found.insert.is_empty() || found.names.len() < 2 { return }
+    // Nothing to add: list the names below the line, and draw it again under them.
+    s.draw(true, mut out)
+    out.push_str("\r\n")
+    s.screen.columns(found.names, mut out)
+    s.screen.begin(mut out)
+}
+
+/// Lets the user edit a line until Enter ends a complete one.
+fn Session.read(mut s: Session, terminal: platform.Terminal) -> Entry
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    s.line.reset()
+    let (cols, rows) = platform.terminal_size()
+    s.screen = editor.Screen.new(cols, rows)
+    s.screen.begin(mut out)
+    out.push_str("\x1b[?2004h")
+    let changed = true
     while true {
-        let _ = std.sys.Poll.wait(mut poller, mut ready, .None)?
-        // Ctrl-C has already discarded what was typed, so it goes first.
-        if std.sys.Signals.try_recv(signals)? is .Some(_) { return .Interrupted }
-        for e in ready {
-            if e.token.raw != 0 { continue }
-            let n = std.sys.Stdio.read_in(mut line)?
-            if n == 0 { return if line.is_empty() { .End } else { .Line { text: line } } }
-            if line.view_of()[line.len() - 1] == '\n' { return .Line { text: line } }
+        // Draw only when nothing more has been typed, so that fast input is not slowed down.
+        let paused = false
+        match terminal.wait(if changed { 0 } else if s.keys.waiting() { 50 } else { -1 })? {
+            .Timeout => {
+                if changed {
+                    s.draw(false, mut out)
+                    write_screen(out)?
+                    out.clear()
+                    changed = false
+                    continue
+                }
+                paused = true
+            }
+            .Interrupt => {
+                s.draw(true, mut out)
+                out.push_str("^C\r\n\x1b[?2004l")
+                write_screen(out)?
+                s.keys = editor.Keys.new()
+                return .Interrupted
+            }
+            .Resize => {
+                let (c, r) = platform.terminal_size()
+                let shown = s.prompt()
+                s.screen.resize(c, r, shown, s.line.text, s.line.caret)
+                changed = true
+            }
+            .Input => match platform.read_key_byte()? {
+                .Some(b) => s.keys.push(b),
+                .None => return .End,
+            },
+        }
+        while s.keys.next(paused) is .Some(input) {
+            changed = true
+            let action = match input {
+                .Key { code, mods } => s.line.key(code, mods),
+                .Paste { text } => { s.line.paste(text); editor.Action.Edited }
+            }
+            match action {
+                .Edited => {}
+                .Complete => s.complete(mut out),
+                .Clear => s.screen.clear(mut out),
+                .Leave => {
+                    out.push_str("\r\n\x1b[?2004l")
+                    write_screen(out)?
+                    return .End
+                }
+                .Enter => {
+                    if (try frontend.parse(std.bytes.of_str(s.line.text))) is .Err(.Incomplete { .. }) {
+                        s.line.insert("\n")
+                        continue
+                    }
+                    s.draw(true, mut out)
+                    out.push_str("\r\n\x1b[?2004l")
+                    write_screen(out)?
+                    return .Text { text: s.line.text.clone() }
+                }
+            }
         }
     }
     .End
 }
 
-/// `~/src $ `, with the last status in front if it was a failure.
-fn prompt(sh: runtime.Shell) -> str needs { platform.Unix } {
-    let dir = match platform.directory() {
-        .Some(d) => std.text.from_utf8_lossy(d.view_of()),
-        .None => "(deleted)",
+/// Reads a line on a terminal that cannot move its cursor. The terminal does the editing.
+fn Session.read_plain(s: Session, terminal: platform.Terminal) -> Entry
+    needs { platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    std.sys.Stdio.write_err_bytes(prompt(s.sh, false))?
+    while true {
+        match terminal.wait(-1)? {
+            .Interrupt => { std.sys.Stdio.eprintln(""); return .Interrupted }
+            .Input => {
+                let .Some(b) = platform.read_key_byte()? else {
+                    std.sys.Stdio.eprintln("")
+                    return if text.is_empty() { .End } else { .Text { text: std.text.from_utf8_lossy(text.view_of()) } }
+                }
+                text.push_byte(b)
+                if b != '\n' { continue }
+                if !((try frontend.parse(text.view_of())) is .Err(.Incomplete { .. })) {
+                    return .Text { text: std.text.from_utf8_lossy(text.view_of()) }
+                }
+                std.sys.Stdio.write_err_bytes("> ")?
+            }
+            _ => {}
+        }
     }
-    let home = sh.env.get("HOME") ?? ""
-    if home.len() > 1 && (dir == home || dir.starts_with("$home/")) { dir = "~${dir[home.len()..dir.len()]}" }
-    if sh.status == 0 { "$dir $$ " } else { "[${sh.status}] $dir $$ " }
+    .End
 }
 
 /// Runs the prompt until `exit` or Ctrl-D, and returns the exit status.
-fn interact() -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Poll, platform.Unix, std.sys.Signals, std.sys.Stdio }
-    fails { std.sys.IoError } {
+fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdio } fails { std.sys.IoError } {
     let terminal = platform.take_terminal()?
     defer platform.Terminal.give_back(move terminal)
-    let signals = std.sys.Signals.open([.Int])?
-    defer { let _ = try std.sys.SignalWatcher.close(move signals) }
-    let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
-    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
-    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-    }
     let sh = runtime.Shell.new(std.sys.Env.snapshot(), .OwnGroup)
-    let src = std.bytes.Bytes.new()
-    while true {
-        std.sys.Stdio.write_err_bytes(if src.is_empty() { prompt(sh) } else { "> " })?
-        match read_line(mut poller, signals)? {
-            .Interrupted => {
-                std.sys.Stdio.eprintln("")
-                src.clear()
-                sh.status = 130
-                continue
-            }
-            .End => {
-                std.sys.Stdio.eprintln("")
-                if src.is_empty() { break }
-                // Ctrl-D in an unfinished command reports what was missing.
-                let _ = runtime.run_source(mut sh, "input", src.view_of())
-                src.clear()
-                continue
-            }
-            .Line { text } => { platform.forget_stop(); src.push_bytes(text.view_of()) }
-        }
-        if (try frontend.parse(src.view_of())) is .Err(.Incomplete { .. }) { continue }
-        if runtime.run_source(mut sh, "input", src.view_of()) == .Exit { break }
-        src.clear()
+    let term = sh.env.get("TERM") ?? ""
+    let plain = term.is_empty() || term == "dumb"
+    let coloured = (sh.env.get("NO_COLOR") ?? "").is_empty()
+    let path = history_path(sh.env)
+    let entries: Vec<str> = []
+    if path is .Some(p) { prepare_history(p); entries = load_history(p) }
+    let s = Session {
+        sh, line: editor.Line.new(entries), screen: editor.Screen.new(80, 24), keys: editor.Keys.new(), coloured,
     }
-    sh.status
+    while true {
+        let entry: Entry = .End
+        if s.sh.modes is .Some(normal) {
+            if plain { entry = s.read_plain(terminal)? } else {
+                platform.set_editing_modes(normal)
+                // Also when reading fails: the next user of the terminal needs its echo.
+                defer platform.set_terminal_modes(normal)
+                entry = s.read(terminal)?
+            }
+        }
+        match entry {
+            .End => break,
+            .Interrupted => s.sh.status = 130,
+            .Text { text } => {
+                platform.forget_stop()
+                if s.line.remember(text) {
+                    if path is .Some(p) {
+                        if (try save_entry(p, text)) is .Err(e) {
+                            runtime.complain("history is not saved: ${e.path}: ${e.kind.message()}")
+                            path = .None
+                        }
+                    }
+                }
+                if runtime.run_source(mut s.sh, "input", std.bytes.of_str(text)) == .Exit { break }
+            }
+        }
+    }
+    s.sh.status
 }

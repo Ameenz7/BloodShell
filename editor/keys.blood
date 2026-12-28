@@ -1,0 +1,44 @@
+/// Turns the bytes a terminal sends into keys.
+namespace editor
+
+pub enum Input { Key { code: u32, mods: u8 }, Paste { text: str } }
+
+/// Bytes that have come but do not make a key yet.
+pub struct Keys { bytes: std.bytes.Bytes, decoder: terminal.Decoder, pasted: std.bytes.Bytes }
+
+pub fn Keys.new() -> Keys {
+    // Otherwise a Ctrl-C byte inside a paste would end it, and the rest would be typed, not pasted:
+    // a line break in it would run the line.
+    let decoder = terminal.Decoder.with_options(terminal.Decoder.Options { streaming_paste: true })
+    Keys { bytes: std.bytes.Bytes.new(), decoder, pasted: std.bytes.Bytes.new() }
+}
+
+pub fn Keys.push(mut k: Keys, byte: u8) { k.bytes.push_byte(byte) }
+
+/// Whether something was begun that a pause would settle: a lone Esc is a key only if nothing
+/// follows it. A paste is not: it goes on until its end is sent.
+pub fn Keys.waiting(k: Keys) -> bool { !k.bytes.is_empty() && k.decoder.mode is .Key }
+
+/// The next key. `paused` says that nothing has followed for a while.
+pub fn Keys.next(mut k: Keys, paused: bool) -> Option<Input> {
+    while true {
+        let ev = terminal.next_event(k.bytes.view_of(), mut k.decoder, paused)
+        let got: Option<Input> = match ev {
+            .None => { return .None }
+            .Key { code, mods, kind, .. } => if kind == terminal.KEY_RELEASE { .None } else { .Some(.Key { code, mods }) },
+            .Paste { span } => {
+                let from = span.off.to_u64()
+                k.pasted.push_bytes(k.bytes.view_of()[from..from + span.len.to_u64()])
+                if k.decoder.paste_flags & terminal.PASTE_END == 0 { .None } else {
+                    let text = std.text.from_utf8_lossy(k.pasted.view_of())
+                    k.pasted.clear()
+                    .Some(.Paste { text })
+                }
+            }
+            _ => .None,
+        }
+        terminal.decoder_compact(mut k.decoder, mut k.bytes)
+        if got is .Some(_) { return got }
+    }
+    .None
+}

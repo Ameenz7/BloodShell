@@ -133,7 +133,9 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     s.expect("[9] / $$ ")?
     // Ctrl-C ends a wait for the other end of a FIFO.
     s.type_in("mkfifo $dir/p; cat < $dir/p\n")?
-    s.expect("cat < $dir/p\r\n")?
+    s.expect("cat < $dir/p")?
+    // The end of editing: the command starts now.
+    s.expect("\x1b[?2004l")?
     s.type_in("\x03")?
     s.expect("[130] / $$ ")?
     // Neither key is lost if it comes while the pipeline is still being started.
@@ -156,19 +158,110 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     while s.p.read_within(mut s.seen, std.time.seconds(10))? > 0 {}
 }
 
+/// Starts `bsh` in `/` on a terminal, with `dir` as its home.
+priv fn start(dir: str, term: str) -> Session needs { std.sys.Env, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let options = pty.SpawnOptions.new(pty.WinSize.new(33, 101))
+    options.cwd = "/"
+    options.env = .Overlay {
+        set: [("HOME", dir.clone()), ("TERM", term.clone()), ("NO_COLOR", "1")]
+        unset: ["BSH_PROMPT", "BSH_HISTORY", "XDG_STATE_HOME"]
+    }
+    Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
+}
+
+/// Ends the shell, and fails the test if `result` is an error.
+priv fn finish(move s: Session, result: Result<(), std.sys.IoError>) -> pty.ExitStatus
+    needs { pty.PtySys, std.os.Libc, std.test.Asserts } {
+    let Session { p, .. } = move s
+    let status = if result is .Ok(_) { pty.Pty.close(move p) } else { pty.Pty.kill_and_close(move p) }
+    if result is .Err(e) { std.test.assert_eq("session", e.path, "") }
+    status
+}
+
 @tag("integration")
 @target(os: "linux")
 test "an interactive session" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, pty.PtySys, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("bsh")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let options = pty.SpawnOptions.new(pty.WinSize.new(33, 101))
-        options.cwd = "/"
-        let s = Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
+        let s = start(dir.path(), "xterm")?
         let result = try converse(mut s, dir.path())
-        let Session { p, .. } = move s
-        let status = if result is .Ok(_) { pty.Pty.close(move p) } else { pty.Pty.kill_and_close(move p) }
-        if result is .Err(e) { std.test.assert_eq("session", e.path, "") }
-        assert status.code() == .Some(9)
+        assert finish(move s, result).code() == .Some(9)
+    }
+}
+
+/// Reads until the shell has gone.
+priv fn Session.leave(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.type_in("\x04")?
+    while s.p.read_within(mut s.seen, std.time.seconds(10))? > 0 {}
+}
+
+priv fn edit_lines(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    // Moving, completing a name that needs quoting, and running.
+    s.type_in("cd; pwd > here; cho 'a b' > 'one file'\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[1;5C\x1b[1;5C\x1b[C\x1b[Ce\x05\r")?
+    s.expect("~ $$ ")?
+    s.type_in("cat on\t")?
+    s.expect("cat one\\ file ")?
+    s.type_in("\r")?
+    s.expect("a b\r\n")?
+    s.expect("~ $$ ")?
+    // A paste does not run, even with a line break at its end.
+    s.type_in("\x1b[200~echo pas''ted\r\x1b[201~")?
+    s.expect("> ")?
+    s.type_in("\x7f\r")?
+    s.expect("pasted\r\n")?
+    s.expect("~ $$ ")?
+    // Going back, and searching.
+    s.type_in("\x1b[A\x1b[A")?
+    s.expect("cat one\\ file ")?
+    s.type_in("\x03")?
+    s.expect("^C")?
+    s.expect("[130] ~ $$ ")?
+    s.type_in("\x12ho pa")?
+    s.expect("search `ho pa`: echo pas''ted")?
+    s.type_in("\r")?
+    s.expect("pasted\r\n")?
+    s.leave()?
+}
+
+priv fn recall(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    s.type_in("\x1b[A")?
+    s.expect("echo pas''ted")?
+    s.type_in("\r")?
+    s.expect("pasted\r\n")?
+    s.leave()?
+}
+
+priv fn plainly(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    s.type_in("echo 'a\n")?
+    s.expect("> ")?
+    s.type_in("b'\n")?
+    s.expect("a\r\nb\r\n/ $$ ")?
+    s.leave()?
+}
+
+@tag("integration")
+@target(os: "linux")
+test "editing, history and a plain terminal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let first = start(dir.path(), "xterm")?
+        let result = try edit_lines(mut first)
+        let _ = finish(move first, result)
+        // Another shell remembers, and the file is private.
+        let second = start(dir.path(), "xterm")?
+        result = try recall(mut second)
+        let _ = finish(move second, result)
+        let file = "${dir.path()}/.local/state/bsh/history"
+        assert std.sys.Fs.stat(file)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.read_text(file)?.ends_with("cat one\\\\ file \necho pas''ted\n")
+        let third = start(dir.path(), "dumb")?
+        result = try plainly(mut third)
+        assert !std.text.from_utf8_lossy(third.seen.view_of()).contains("\x1b")
+        let _ = finish(move third, result)
     }
 }

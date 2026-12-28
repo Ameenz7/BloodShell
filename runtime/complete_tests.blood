@@ -1,0 +1,48 @@
+namespace runtime
+
+test "completion" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        for name in ["one file", "over", "oven", "$$x'q", "ünï", ".hidden", "bad\nname"] { std.sys.Fs.write("$d/$name", b"")? }
+        std.sys.Fs.create_dir("$d/sub")?
+        std.sys.Fs.create_dir("$d/bin")?
+        for name in ["exx-run", "exx-not"] { std.sys.Fs.write("$d/bin/$name", b"")? }
+        assert run_source(mut Shell.new(std.sys.EnvMap.from([("PATH", "/usr/bin:/bin")])?, .Shared), "t",
+            std.bytes.of_str("chmod +x $d/bin/exx-run")) == .Continue
+        let sh = Shell.new(std.sys.EnvMap.from([("HOME", d.clone()), ("PATH", "$d/bin")])?, .Shared)
+        // What is typed, with `|` at the cursor; what is added; how many names fit.
+        let cases: Vec<(str, str, u64)> = [
+            ("cat ~/on|", r"e\ file ", 1),
+            ("cat '~/on|", "", 0),
+            ("cat \"$$HOME/on|", "e file\" ", 1),
+            ("cat \"$$HOME/on|\"", "e file", 1),
+            ("cat ~/ov|", "e", 2),
+            ("cat ~/ove|", "", 2),
+            ("cat ~/$$|", "", 0),
+            ("cat ~/\\$$|", r"x\'q ", 1),
+            ("cat ~/'$$|", "x'\\''q' ", 1),
+            ("cat ~/ü|", "nï ", 1),
+            ("cat ~/.|", "hidden ", 1),
+            ("cat ~/b|", "in/", 1),
+            ("cat ~/|", "", 7),
+            ("cat < ~/su|", "b/", 1),
+            ("ls | exx|", "-run ", 1),
+            ("ls exx|", "", 0),
+            ("exp|", "ort ", 1),
+            ("~/o|", "", 0),
+            ("~/s|", "ub/", 1),
+            ("cat ~/none|", "", 0),
+            ("cat # ~/on|", "", 0),
+            ("$$UNSET/|", "", 0),
+        ]
+        for c in cases {
+            let at = c.0.find("|")?
+            if c.0.starts_with("ls |") { at = c.0.len() - 1 }
+            let got = complete(sh, std.bytes.of_str("${c.0[0..at]}${c.0[at + 1..c.0.len()]}"), at)
+            std.test.assert_eq(c.0, got.insert, c.1)
+            assert got.names.len() == c.2
+        }
+    }
+}

@@ -1,0 +1,97 @@
+namespace editor
+
+/// Sends what a terminal would, and shows the text with `|` at the cursor.
+priv fn press(mut l: Line, bytes: str) -> str {
+    let k = Keys.new()
+    for b in std.bytes.of_str(bytes) { k.push(b) }
+    while k.next(true) is .Some(input) {
+        match input {
+            .Key { code, mods } => { let _ = l.key(code, mods) }
+            .Paste { text } => l.paste(text),
+        }
+    }
+    "${l.text[0..l.caret]}|${l.text[l.caret..l.text.len()]}"
+}
+
+test "editing keys" {
+    let cases = [
+        ("abc\x1b[D\x1b[DX", "aX|bc"),
+        ("héé\x7f\x02\x7f", "|é"),
+        // One character on the screen, though it is several in Unicode.
+        ("ae\u{301}\x7f", "a|"),
+        ("👨‍👩‍👧x\x1b[D\x1b[D", "|👨‍👩‍👧x"),
+        ("abc\x01\x04", "|bc"),
+        ("abc\x01\x1b[3~\x05d", "bcd|"),
+        ("echo a-b c\x17", "echo a-b |"),
+        ("echo a-b\x1b\x7f", "echo a-|"),
+        ("one two\x1bb\x0b\x19\x19", "one twotwo|"),
+        ("one two\x15x\x19", "xone two|"),
+        ("one two\x1b[1;5D\x1b[1;5D\x1b[1;5C!", "one!| two"),
+        ("one two\x01\x1bd", "| two"),
+        ("a\x1b\rb", "a\nb|"),
+        ("ab\x1b\rcdef\x1b[Ax", "abx|\ncdef"),
+        ("abc\x1b\rd\x1b\refg\x1b[A\x1b[A\x1b[B\x1b[Bx", "abc\nd\nex|fg"),
+        ("ab\x1b\rcd\x01x\x0b", "ab\nx|"),
+        ("\x1b[200~a\r\nb\rc\x1b[201~d", "a\nb\ncd|"),
+        ("\x1b[200~x\x03\x1b[D\ry\x1b[201~", "x\x03\x1b[D\ny|"),
+        ("a\x1b[99~\x1bOP\x00\x1c", "a|"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, press(mut Line.new([]), c.0), c.1) }
+}
+
+test "history" {
+    let l = Line.new(["ls -l", "echo one\necho two", "cat x"])
+    std.test.assert_eq("up", press(mut l, "new\x1b[A"), "cat x|")
+    std.test.assert_eq("a longer entry is walked through", press(mut l, "\x1b[A"), "echo one\necho two|")
+    std.test.assert_eq("up", press(mut l, "\x1b[A\x1b[A"), "ls -l|")
+    std.test.assert_eq("stops at the top", press(mut l, "\x1b[A"), "ls -l|")
+    std.test.assert_eq("back to the new line", press(mut l, "\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B"), "new|")
+    l.reset()
+    assert l.remember("pwd")
+    assert !l.remember("pwd")
+    assert !l.remember(" secret")
+    assert !l.remember("  ")
+    l.reset()
+    std.test.assert_eq("added", press(mut l, "\x10"), "pwd|")
+}
+
+test "history search" {
+    let l = Line.new(["git log", "ls", "git push", "pwd"])
+    std.test.assert_eq("newest", press(mut l, "draft\x12git"), "|git push")
+    assert l.searching() == .Some(("git", false))
+    std.test.assert_eq("older", press(mut l, "\x12"), "|git log")
+    std.test.assert_eq("no more", press(mut l, "\x12"), "|git log")
+    assert l.searching() == .Some(("git", true))
+    std.test.assert_eq("narrower", press(mut l, "\x7f\x7f\x7fpus"), "git |push")
+    std.test.assert_eq("cancelled", press(mut l, "\x07"), "draft|")
+    assert l.searching() == .None
+    std.test.assert_eq("kept by another key", press(mut l, "\x12log\x05!"), "git log!|")
+    std.test.assert_eq("goes on from there", press(mut l, "\x1b[B"), "ls|")
+}
+
+test "enter, tab and leaving are for the shell" {
+    let l = Line.new([])
+    assert l.key(terminal.KEY_ENTER, 0) == .Enter
+    assert l.key(terminal.KEY_TAB, 0) == .Complete
+    assert l.key('l', terminal.MOD_CTRL) == .Clear
+    assert l.key('d', terminal.MOD_CTRL) == .Leave
+    l.insert("x")
+    assert l.key('d', terminal.MOD_CTRL) == .Edited
+}
+
+test "keys that arrive in pieces" {
+    let k = Keys.new()
+    k.push(27)
+    assert k.next(false) is .None
+    assert k.waiting()
+    k.push('[')
+    k.push('A')
+    assert k.next(false) is .Some(.Key { code: 57352, .. })
+    assert !k.waiting()
+    k.push(27)
+    assert k.next(true) is .Some(.Key { code: 27, .. })
+    // A pause in a paste does not end it.
+    for b in std.bytes.of_str("\x1b[200~rm") { k.push(b) }
+    assert k.next(false) is .None
+    assert !k.waiting()
+}

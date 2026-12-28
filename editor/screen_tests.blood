@@ -1,0 +1,56 @@
+namespace editor
+
+/// The rows of the terminal and the cursor.
+priv fn seen(t: vt.Terminal, rows: u64) -> str {
+    let out = ""
+    for r in 0..rows { out = "$out${if r > 0 { "/" } else { "" }}${t.row_text(r).trim_end()}" }
+    let c = t.cursor()
+    "$out ${c.row},${c.col}"
+}
+
+test "drawing" {
+    // Prompt, text, cursor, and what a terminal of 10 columns and 4 rows shows.
+    let cases: Vec<(str, str, u64, str)> = [
+        ("$$ ", "ls", 2, "$$ ls/// 0,4"),
+        ("$$ ", "12345678", 8, "$$ 12345678/// 1,0"),
+        ("$$ ", "12345678", 0, "$$ 12345678/// 0,2"),
+        ("$$ ", "123456789", 9, "$$ 12345678/9// 1,1"),
+        // A wide character never splits.
+        ("$$ ", "1234567日本", 13, "$$ 1234567/日本// 1,4"),
+        ("$$ ", "a\nb", 1, "$$ a/> b// 0,3"),
+        ("a\nb ", "x", 1, "a/b x// 1,3"),
+        ("$$ ", "a\x1b\tb", 4, "$$ a^[    b/// 1,0"),
+        // Taller than the screen: the rows up to the cursor.
+        ("$$ ", "a\nb\nc\nd\ne\nf", 11, "> c/> d/> e/> f 3,3"),
+        ("$$ ", "a\nb\nc\nd\ne\nf", 0, "$$ a/> b/> c/> d 0,2"),
+    ]
+    for c in cases {
+        let t = vt.Terminal.new(4, 10)
+        let s = Screen.new(10, 4)
+        let out = std.bytes.Bytes.new()
+        // Drawn over something else, to see that nothing of it is left.
+        s.draw("other ", "text\nof\nmany\nrows", 5, [], mut out)
+        s.draw(c.0, c.1, c.2, [], mut out)
+        t.feed(out.view_of())
+        std.test.assert_eq(c.1, seen(t, 4), c.3)
+    }
+}
+
+test "drawing starts below what is there" {
+    let t = vt.Terminal.new(4, 10)
+    let s = Screen.new(10, 4)
+    let out = std.bytes.Bytes.new()
+    s.begin(mut out)
+    s.draw("$$ ", "x", 1, [], mut out)
+    out.push_str("\r\nhalf")
+    s.begin(mut out)
+    s.draw("$$ ", "y", 1, [], mut out)
+    t.feed(out.view_of())
+    std.test.assert_eq("rows", seen(t, 4), "$$ x/half%/$$ y/ 2,3")
+}
+
+test "names in columns" {
+    let out = std.bytes.Bytes.new()
+    Screen.new(12, 4).columns(["a", "bb", "日", "d", "e"], mut out)
+    std.test.assert_eq("columns", std.text.from_utf8_lossy(out.view_of()), "a   日  e\r\nbb  d\r\n")
+}
