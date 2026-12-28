@@ -124,3 +124,5 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 - Wildcards skip file names that are not UTF-8.
 
 See [writing scripts](docs/SCRIPTING.md), [tables](docs/TABLES.md), the [grammar](docs/GRAMMAR.md), [ROADMAP](ROADMAP.md), [ARCHITECTURE](ARCHITECTURE.md) and the [Blood API audit](BLOOD_API_AUDIT.md).
+
+BloodShell is under the [MIT license](LICENSE). Website: https://ameenz7.github.io/BloodShell/
