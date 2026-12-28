@@ -238,7 +238,7 @@ priv fn start(dir: str, term: str) -> Session needs { std.sys.Env, pty.PtySys, s
     options.env = .Overlay {
         // With the status, so that the tests can see it.
         set: [("HOME", dir.clone()), ("TERM", term.clone()), ("NO_COLOR", "1"), ("BSH_PROMPT", "{status}{dir} $$ ")]
-        unset: ["BSH_HISTORY", "XDG_STATE_HOME"]
+        unset: ["BSH_CONFIG", "BSH_HISTORY", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
     }
     Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
 }
@@ -420,5 +420,44 @@ test "job control" {
             ("sleep 9 | wait", "bsh: wait: cannot change the shell from inside a pipeline\n1"),
         ]
         for c in cases { std.test.assert_eq(c.0, script(c.0)?, c.1) }
+    }
+}
+
+priv fn use_configured(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("bsh: nope: command not found\r\n")?
+    s.expect("/.config/bsh/config.bsh:4:1: failed with status 127\r\n")?
+    // One that takes too long can be cut short.
+    s.expect("slow\r\n")?
+    s.type_in("\x03")?
+    s.expect("me> ")?
+    s.type_in("hello('Sam')\n")?
+    s.expect("hi, Sam\r\n")?
+    s.expect("me> ")?
+    // Scripts do not run it.
+    s.type_in("$$BSH_BIN -c 'echo script; hello(1)'\n")?
+    s.expect("script\r\nbsh: -c:1:14: there is no function `hello`\r\n")?
+    s.expect("me> ")?
+    s.leave()?
+}
+
+@tag("integration")
+@target(os: "linux")
+test "the configuration" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/.config/bsh")?
+        std.sys.Fs.write("${dir.path()}/.config/bsh/config.bsh", b"export BSH_PROMPT='me> ' BSH_HISTORY=
+let greeting = 'hi'
+fn hello(who) { echo \"$greeting, $who\" }
+nope
+sh -c 'echo slow; exec sleep 30'
+export BSH_PROMPT='not reached> '
+")?
+        let s = start(dir.path(), "xterm")?
+        let result = try use_configured(mut s)
+        let _ = finish(move s, result)
+        // Its settings count from the start: nothing was saved.
+        assert !std.sys.Fs.exists("${dir.path()}/.local")?
     }
 }

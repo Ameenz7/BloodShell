@@ -52,6 +52,9 @@ the list in `runtime/jobs.blood`. Jobs are reported only before a prompt, never 
 
 **Ctrl-Z while editing is dropped when it comes**, not when a command starts. One typed just after Enter is for the command.
 
+**The configuration is an ordinary script** run by the interactive shell, before it reads any setting. Nothing in it can
+keep the prompt from appearing, as that may be the only way to repair it. Scripts never run it.
+
 **Programs are started with `fork` and `execve`.** `posix_spawn` returns only when the program is running,
 so a Ctrl-Z that stopped the new process earlier hung the shell for good. `bsh` has one thread, so
 `fork` is safe.

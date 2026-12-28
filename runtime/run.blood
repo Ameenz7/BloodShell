@@ -19,6 +19,15 @@ pub fn run_source(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.F
     }
 }
 
+/// Runs the configuration of an interactive shell. A failed command does not end it, but is reported with
+/// its place, which nobody typed and so nobody knows.
+pub fn run_startup(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    sh.starting = true
+    let flow = run_source(mut sh, name, src)
+    sh.starting = false
+    flow
+}
+
 /// Runs a whole script. A failed command ends it, except at the prompt, where each statement of a
 /// line stands for itself.
 fn run_script(mut sh: Shell, script: frontend.Script) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
@@ -36,7 +45,11 @@ fn run_script(mut sh: Shell, script: frontend.Script) -> Flow needs { std.sys.Fs
     for i in 0..last {
         let flow = run_statement(mut sh, script.statements[i])
         if flow == .Stop {
-            if sh.mode == .OwnGroup { sh.stopped = .None; continue }
+            if sh.mode == .OwnGroup {
+                if sh.starting { sh.report_stop("failed") }
+                sh.stopped = .None
+                continue
+            }
             if i + 1 < last { sh.report_stop() }
         }
         if flow != .Continue { sh.stopped = .None; return flow }
@@ -44,10 +57,10 @@ fn run_script(mut sh: Shell, script: frontend.Script) -> Flow needs { std.sys.Fs
     .Continue
 }
 
-/// Says once why the statements that follow are not run.
-fn Shell.report_stop(mut sh: Shell) needs { std.sys.Stdio } {
+/// Says once where a command failed that nothing handled, and what follows from that.
+fn Shell.report_stop(mut sh: Shell, what: str = "stopped, because this failed") needs { std.sys.Stdio } {
     match std.mem.replace(mut sh.stopped, .Some("")) {
-        .Some(place) => if !place.is_empty() { complain("$place: stopped, because this failed with status ${sh.status}") },
+        .Some(place) => if !place.is_empty() { complain("$place: $what with status ${sh.status}") },
         .None => {}
     }
 }

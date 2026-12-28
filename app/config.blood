@@ -1,0 +1,27 @@
+/// The configuration: a script that runs before the first prompt.
+namespace bsh
+
+/// Where the configuration is: `$BSH_CONFIG`, else in the directory for such files. None if there is
+/// no HOME, or if `BSH_CONFIG` is empty.
+fn config_path(env: std.sys.EnvMap) -> Option<str> {
+    if env.get("BSH_CONFIG") is .Some(path) { return if path.is_empty() { .None } else { .Some(path.clone()) } }
+    let dir = env.get("XDG_CONFIG_HOME") ?? ""
+    if dir.starts_with("/") { return .Some("$dir/bsh/config.bsh") }
+    let home = env.get("HOME") ?? ""
+    if home.is_empty() { .None } else { .Some("$home/.config/bsh/config.bsh") }
+}
+
+/// Runs the configuration in `sh`. Whatever is wrong with it is reported and leaves a usable shell, as
+/// it may be the only one with which the user can repair it.
+fn configure(mut sh: runtime.Shell) needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let .Some(path) = config_path(sh.env) else { return }
+    let src = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => {
+            // Having none is normal, unless one was asked for.
+            if !(kind is .NotFound) || sh.env.get("BSH_CONFIG") is .Some(_) { runtime.complain("$path: ${kind.message()}") }
+            return
+        }
+    }
+    if runtime.run_startup(mut sh, path, src) == .Exit { runtime.complain("$path: `exit` ends the configuration, not the shell") }
+    sh.status = 0
+}

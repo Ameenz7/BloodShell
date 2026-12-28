@@ -41,6 +41,48 @@ test "where history is kept" {
     for c in cases { assert history_path(std.sys.EnvMap.from(c.0)?) == c.1 }
 }
 
+test "where the configuration is" {
+    let cases: Vec<(Vec<(str, str)>, Option<str>)> = [
+        ([("HOME", "/h")], .Some("/h/.config/bsh/config.bsh")),
+        ([("HOME", "/h"), ("XDG_CONFIG_HOME", "/c")], .Some("/c/bsh/config.bsh")),
+        ([("HOME", "/h"), ("BSH_CONFIG", "/x")], .Some("/x")),
+        ([("HOME", "/h"), ("BSH_CONFIG", "")], .None),
+        ([], .None),
+    ]
+    for c in cases { assert config_path(std.sys.EnvMap.from(c.0)?) == c.1 }
+}
+
+test "a configuration always leaves a usable shell" {
+    // The file, what is reported, and what `echo $$x` prints afterwards.
+    let cases = [
+        ("let x = 1\nexport BSH_PROMPT='> '", "", "1"),
+        ("let x = 1\ncd /bsh-nope\nset x = 2", "bsh: cd: /bsh-nope: No such file or directory\nbsh: c.bsh:2:1: failed with status 1\n", "2"),
+        ("fn f() { cd /bsh-nope; echo no }\nlet x = 1\nf()\nset x = 2",
+            "bsh: cd: /bsh-nope: No such file or directory\nbsh: c.bsh:1:10: stopped, because this failed with status 1\n", "2"),
+        ("let x = 1\nset y = 1\nset x = 2", "bsh: c.bsh:2:5: `y` is not defined; use `let` to create it\n", "1"),
+        ("let x = 1\nexit 3\nset x = 2", "bsh: c.bsh: `exit` ends the configuration, not the shell\n", "1"),
+    ]
+    for c in cases {
+        provide { std.sys.MemFs, platform.Unix, std.sys.Stdio.Capture } {
+            std.sys.Fs.write("c.bsh", std.bytes.of_str(c.0))?
+            let sh = runtime.Shell.new(std.sys.EnvMap.from([("BSH_CONFIG", "c.bsh")])?, .OwnGroup)
+            configure(mut sh)
+            assert sh.status == 0
+            std.test.assert_eq(c.0, std.sys.Stdio.Capture.stderr_text()?, c.1)
+            let _ = runtime.run_source(mut sh, "t", b"echo $x")
+            std.test.assert_eq(c.0, std.sys.Stdio.Capture.stdout_text()?, "${c.2}\n")
+        }
+    }
+    provide { std.sys.MemFs, platform.Unix, std.sys.Stdio.Capture } {
+        // A syntax error, a missing file that was asked for, and one that was not.
+        std.sys.Fs.write("c.bsh", b"echo no\nif {")?
+        for env in [("BSH_CONFIG", "c.bsh"), ("BSH_CONFIG", "missing"), ("HOME", "/h")] {
+            configure(mut runtime.Shell.new(std.sys.EnvMap.from([env.clone()])?, .OwnGroup))
+        }
+        std.test.assert_eq("errors", std.sys.Stdio.Capture.stderr_text()?, "bsh: c.bsh:2:4: expected a value\nbsh: missing: No such file or directory\n")
+    }
+}
+
 test "prompts" {
     provide { platform.Unix } {
         let sh = runtime.Shell.new(std.sys.EnvMap.from([])?, .Shared)

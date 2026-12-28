@@ -148,6 +148,8 @@ fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdi
     defer platform.Terminal.give_back(move terminal)
     let sh = runtime.Shell.new(std.sys.Env.snapshot(), .OwnGroup)
     sh.set_arguments([])
+    // First, as it can change all of the settings below.
+    configure(mut sh)
     let term = sh.env.get("TERM") ?? ""
     let plain = term.is_empty() || term == "dumb"
     let coloured = (sh.env.get("NO_COLOR") ?? "").is_empty()

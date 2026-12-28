@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `~/.config/bsh/config.bsh` runs before the first prompt (M6).
 - Job control: `&`, Ctrl-Z, `jobs`, `fg`, `bg`, `wait` and `kill %1` (M6).
 - **Changed:** Ctrl-Z pauses a program instead of resuming it at once.
 - **Changed:** the prompt no longer shows the status of a failed command. `$?` has it, and `{status}` in `BSH_PROMPT`

@@ -19,6 +19,8 @@ pub struct Shell {
     jobs: Vec<Background> = []
     /// Whether the next program is the last thing this process does.
     replace: bool = false
+    /// Whether the configuration is running.
+    starting: bool = false
     /// How many blocks and expressions are being evaluated inside each other.
     depth: u64 = 0
     /// Where the command failed that is ending the script, until that has been reported.

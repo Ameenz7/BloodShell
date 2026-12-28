@@ -54,3 +54,37 @@ test "names in columns" {
     Screen.new(12, 4).columns(["a", "bb", "日", "d", "e"], mut out)
     std.test.assert_eq("columns", std.text.from_utf8_lossy(out.view_of()), "a   日  e\r\nbb  d\r\n")
 }
+
+/// Any keys, on small screens. What is drawn step by step must look the same as drawn at once.
+test "random editing shows what the line holds" (seed: u64) {
+    let keys = ["a", "b c", "日本", "é", " ", "\n", "\t", "\x7f", "\x1b[3~", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[H", "\x1b[F",
+        "\x1b[1;5C", "\x1b[1;5D", "\x01", "\x05", "\x17", "\x15", "\x0b", "\x19", "\x12", "\x1b", "\x10", "\x0e", "\x1b[200~x\ry日\x1b[201~", "0123456789"]
+    let x = seed * 7919 + 1
+    for round in 0..12 {
+        let cols = 6 + round
+        let l = Line.new(["old", "two\nrows", "a much longer entry 日本"])
+        let k = Keys.new()
+        let t = vt.Terminal.new(5, cols)
+        let s = Screen.new(cols, 5)
+        for _ in 0..60 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            for b in std.bytes.of_str(keys[(x >> 8) % keys.len()]) { k.push(b) }
+            while k.next(true) is .Some(input) {
+                match input {
+                    .Key { code, mods } => { let _ = l.key(code, mods) }
+                    .Paste { text } => l.paste(text),
+                }
+            }
+            assert l.caret <= l.text.len() && l.text.is_char_boundary(l.caret)
+            let out = std.bytes.Bytes.new()
+            s.draw("$$ ", l.text, l.caret, [], mut out)
+            t.feed(out.view_of())
+            let fresh = vt.Terminal.new(5, cols)
+            let once = std.bytes.Bytes.new()
+            let whole = Screen.new(cols, 5)
+            whole.draw("$$ ", l.text, l.caret, [], mut once)
+            fresh.feed(once.view_of())
+            std.test.assert_eq("${l.text} at ${l.caret}", seen(t, 5), seen(fresh, 5))
+        }
+    }
+}

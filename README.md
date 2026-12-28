@@ -1,7 +1,7 @@
 # BloodShell
 
 A Unix-style shell written in [Blood](https://blood-lang.org/). It is young: it runs programs,
-pipelines and scripts and has job control, but no configuration file yet.
+pipelines and scripts and has job control.
 
 ```console
 $ build/bsh
@@ -38,7 +38,30 @@ Pasted text never runs until you press Enter.
 | `BSH_HISTORY` | the history file; empty for none. Normally `~/.local/state/bsh/history`, readable only by you |
 | `NO_COLOR` | turns colours off |
 
-A command that starts with a space is not saved. Settings last for the session: `export` them before starting `bsh`.
+A command that starts with a space is not saved.
+
+## Configuration
+
+`~/.config/bsh/config.bsh` is a script that runs before the first prompt. Its variables and functions stay:
+
+```bsh
+export BSH_PROMPT='{cyan}{dir}{reset} $ '
+export EDITOR=vi
+
+fn mkcd(dir) {
+    mkdir -p $dir
+    cd $dir
+}
+```
+
+Then `mkcd('new')` makes a directory and goes there. A change counts from the next `bsh` you start.
+
+- If a command in it fails, `bsh` says where and goes on. A mistake in code ends the configuration, but not the shell.
+  Ctrl-C skips the rest.
+- Scripts do not run it, so they work the same for everyone.
+- `BSH_CONFIG` names another file. Start `BSH_CONFIG= bsh` to run none.
+
+## Scripts
 
 Programs can run in the background or be paused:
 
@@ -100,7 +123,7 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 ## Known limits
 
 - No here-documents, no fractions, and what a function prints can be piped only through `$(...)`.
-- No configuration file yet, no undo in the editor, and completion does not know the options of programs.
+- No aliases: a function is called as `name()`. No way to load another file into the shell, no undo in the editor, and completion does not know the options of programs.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
 - A command inside `$(...)` cannot be paused, as its output is needed. `fg` and `bg` work only at the prompt.
