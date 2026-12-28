@@ -242,12 +242,12 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
 }
 
 /// Starts `bsh` in `/` on a terminal, with `dir` as its home.
-priv fn start(dir: str, term: str) -> Session needs { std.sys.Env, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn start(dir: str, term: str, no_color: str = "1") -> Session needs { std.sys.Env, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let options = pty.SpawnOptions.new(pty.WinSize.new(33, 101))
     options.cwd = "/"
     options.env = .Overlay {
         // With the status, so that the tests can see it.
-        set: [("HOME", dir.clone()), ("TERM", term.clone()), ("NO_COLOR", "1"), ("BSH_PROMPT", "{status}{dir} $$ ")]
+        set: [("HOME", dir.clone()), ("TERM", term.clone()), ("NO_COLOR", no_color.clone()), ("BSH_PROMPT", "{status}{dir} $$ ")]
         unset: ["BSH_CONFIG", "BSH_HISTORY", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
     }
     Session { p: pty.Pty.spawn(bin(), [], options)?, seen: std.bytes.Bytes.new() }
@@ -615,5 +615,125 @@ test "tables at the prompt" {
         let s = start(dir.path(), "xterm")?
         let result = try look_at_tables(mut s)
         let _ = finish(move s, result)
+    }
+}
+
+/// What each file in `text` looks like: every stretch between an SGR sequence and the next, with its look.
+priv fn dressed(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let pieces = text.split("\x1b[")
+    for i in 1..pieces.len() {
+        let end = std.text.find_byte_in(pieces[i], 0, pieces[i].len(), 'm')
+        if end == pieces[i].len() { continue }
+        let look = pieces[i][0..end]
+        let name = pieces[i][end + 1..pieces[i].len()].trim()
+        if look != "0" && !name.is_empty() { out.insert(name.clone(), look.clone()) }
+    }
+    out
+}
+
+/// Runs a command on a terminal and gives what appeared.
+priv fn on_terminal(dir: str, env: Vec<(str, str)>, src: str) -> str needs { std.sys.Env, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let options = pty.SpawnOptions.new(pty.WinSize.new(33, 200))
+    options.cwd = dir.clone()
+    let set: Vec<(str, str)> = [("HOME", dir.clone()), ("TERM", "xterm")]
+    for e in env { set.push(e.clone()) }
+    options.env = .Overlay { set, unset: ["NO_COLOR", "LS_COLORS", "COLORTERM"] }
+    let p = pty.Pty.spawn(bin(), ["-c", src.clone()], options)?
+    let seen = std.bytes.Bytes.new()
+    let result = try { while p.read_within(mut seen, std.time.seconds(10))? > 0 {} }
+    let _ = pty.Pty.close(move p)
+    result?
+    std.text.from_utf8_lossy(seen.view_of())
+}
+
+@tag("integration")
+@target(os: "linux")
+test "tables look like ls" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path()
+        let made = "mkdir folder open sticky both; chmod 777 open; chmod 1755 sticky; chmod 1777 both; touch plain a.zip B.ZIP run.zip setuid setgid one; chmod 755 run.zip setuid setgid; chmod u+s setuid; chmod g+s setgid; ln one two; ln -s folder link; ln -s none broken; mkfifo fifo"
+        std.test.assert_eq("made", script_in(d, made)?, "0")
+        let looks = [
+            r"di=1;38;2;165;32;0:tw=1;38;2;165;32;0:ow=1;38;2;165;32;0:st=1;38;2;165;32;0:ln=4\:5;38;2;160;158;157",
+            // As a distribution has it.
+            "rs=0:di=01;34:ln=01;36:mh=00:pi=40;33:or=40;31;01:mi=00:su=37;41:sg=30;43:tw=30;42:ow=34;42:st=37;44:ex=01;32:*.zip=01;31",
+            "mh=44:tw=0:ow=00:st=:fi=35:*.zip=0:ex=0",
+        ]
+        for l in looks {
+            let env: Vec<(str, str)> = [("LS_COLORS", l.clone())]
+            let ls = dressed(on_terminal(d, env, "ls --color=auto")?)
+            assert ls.len() > 5
+            let table = dressed(on_terminal(d, env, "ls | select name kind")?)
+            for name in ["folder", "open", "sticky", "both", "plain", "a.zip", "B.ZIP", "run.zip", "setuid", "setgid", "one", "two", "link", "broken", "fifo"] {
+                std.test.assert_eq("$l $name", table.get(name) ?? "", ls.get(name) ?? "")
+            }
+        }
+        // The same text with colours and without, and none where nobody would see them.
+        let env: Vec<(str, str)> = [("LS_COLORS", looks[0].clone())]
+        let bare = on_terminal(d, [], "ls | first 9")?
+        let coloured = on_terminal(d, env, "ls | first 9")?
+        assert !bare.contains("\x1b") && coloured.contains("\x1b[1;38;2;165;32;0mfolder\x1b[0m")
+        for off in [("NO_COLOR", "1"), ("TERM", "dumb"), ("TERM", "")] {
+            std.test.assert_eq(off.0, on_terminal(d, [env[0].clone(), off.clone()], "ls | first 9")?, bare)
+        }
+        for src in ["ls | first 9 | to json", "ls | first 9 > out; cat out", "ls | select name | cat", "let x = $$(ls | select name); echo $$x", "ls | first 9 | to csv > out; cat out"] {
+            let out = on_terminal(d, env, src)?
+            assert !out.contains("\x1b")
+        }
+    }
+}
+
+priv fn use_example(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let folder = "\x1b[1;38;2;165;32;0mfolder\x1b[0m"
+    let link = "\x1b[4:5;38;2;160;158;157mlink\x1b[0m"
+    s.expect("/ $$ ")?
+    s.type_in("cd; ls\n")?
+    s.expect(folder)?
+    s.expect(link)?
+    s.expect("~ $$ ")?
+    s.type_in("ll\n")?
+    s.expect(folder)?
+    s.expect("$link -> folder\r\n")?
+    s.expect("~ $$ ")?
+    s.type_in("ls | where kind == 'dir' or kind == 'link'\n")?
+    s.expect("$folder  dir ")?
+    s.expect("$link    link")?
+    s.expect("~ $$ ")?
+    s.type_in("ls | cat\n")?
+    s.expect("\x1b[?2004lfolder\r\nlink\r\n")?
+    s.expect("~ $$ ")?
+    s.leave()?
+}
+
+priv fn use_example_plainly(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    s.type_in("cd; ls; ls | select name\n")?
+    s.expect("\x1b[?2004lfolder\tlink\r\nname\r\nfolder\r\nlink\r\n")?
+    s.expect("~ $$ ")?
+    s.type_in("alias\n")?
+    s.expect("\x1b[?2004lalias ll = ls -l\r\n")?
+    s.expect("~ $$ ")?
+    s.leave()?
+}
+
+@tag("integration")
+@target(os: "linux")
+test "the example configuration" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, pty.PtySys, std.os.Libc } {
+        let example = "${std.sys.Env.var("BSH_EXAMPLES") ?? "examples"}/config.bsh"
+        for plain in [false, true] {
+            let dir = std.r#test.TempDir.with_prefix("bsh")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            std.sys.Fs.make_dir_all("${dir.path()}/.config/bsh")?
+            std.sys.Fs.write("${dir.path()}/.config/bsh/config.bsh", std.sys.Fs.read(example)?)?
+            std.sys.Fs.make_dir_all("${dir.path()}/folder")?
+            std.sys.Fs.symlink("folder", "${dir.path()}/link")?
+            let s = start(dir.path(), "xterm", if plain { "1" } else { "" })?
+            let result = try { if plain { use_example_plainly(mut s)? } else { use_example(mut s)? } }
+            let _ = finish(move s, result)
+        }
     }
 }

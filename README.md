@@ -40,6 +40,23 @@ Pasted text never runs until you press Enter.
 
 A command that starts with a space is not saved.
 
+## Colours
+
+`LS_COLORS` says how files look, both in `ls` and in tables, so `ls` and `ls | where kind == "dir"` show a folder the same way.
+[examples/config.bsh](examples/config.bsh) sets it, with folders in bold `#a52000` and links in `#a09e9d` with a dashed underline.
+Copy it to `~/.config/bsh/config.bsh` to start from:
+
+```bsh
+let folder = "1;38;2;165;32;0"
+export LS_COLORS="di=$folder:ln=4\:5;38;2;160;158;157"
+alias ls = ls --color=auto
+```
+
+- Each entry is a kind of file or an ending such as `*.zip`, and a look: `1` is bold, `4` underlined, `38;2;R;G;B` a colour.
+- Without `LS_COLORS`, tables have no colours. There are also none in files and pipes, with `NO_COLOR` set, or if `TERM` is `dumb`.
+- Tables do not know `ln=target`, which gives a link the look of what it leads to.
+- `ls` itself does not look at `NO_COLOR`, so the example asks before it makes the alias.
+
 ## Tables
 
 `ls`, `ps`, JSON and CSV can be filtered by the names of their columns:

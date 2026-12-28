@@ -152,7 +152,7 @@ fn interact() -> u8 needs { std.sys.Env, std.sys.Fs, platform.Unix, std.sys.Stdi
     configure(mut sh)
     let term = sh.env.get("TERM") ?? ""
     let plain = term.is_empty() || term == "dumb"
-    let coloured = (sh.env.get("NO_COLOR") ?? "").is_empty()
+    let coloured = style.wanted(sh.env)
     let path = history_path(sh.env)
     let entries: Vec<str> = []
     if path is .Some(p) { prepare_history(p); entries = load_history(p) }

@@ -1,0 +1,39 @@
+namespace style
+
+test "whether to use colours" {
+    let cases: Vec<(Vec<(str, str)>, bool)> = [
+        ([("TERM", "xterm")], true), ([("TERM", "xterm"), ("NO_COLOR", "")], true), ([("TERM", "xterm"), ("NO_COLOR", "1")], false),
+        ([("TERM", "xterm"), ("NO_COLOR", "0")], false), ([("TERM", "dumb")], false), ([("TERM", "")], false), ([], false),
+    ]
+    for c in cases { assert wanted(std.sys.EnvMap.from(c.0)?) == c.1 }
+}
+
+test "painting" {
+    assert paint("a", "1;32") == "\x1b[1;32ma\x1b[0m" && paint("a", "") == "a" && paint("", "1") == ""
+}
+
+test "the looks of files" {
+    let f = Files.read(r"di=1;38;2;165;32;0:ln=4\:5;31:*.zip=35:*.ZIP=36:mi=00:ex=0:bad:=1:pi=1mX:so=\e[2J:*.a\=b=34:cd=:bd=7")
+    let cases = [
+        ("di", "d", "1;38;2;165;32;0"), ("ln", "l", "4:5;31"), ("or ln", "l", "4:5;31"),
+        // The first kind with a look, and only the ordinary ones go by name.
+        ("tw ow st di", "tmp", "30;42"), ("su ex fi", "a.zip", "37;41"), ("ex fi", "a.zip", "36"), ("ex fi", "a", ""), ("fi", "B.Zip", "36"),
+        ("fi", "x.a=b", "34"), ("fi", "zip", ""), ("mi", "x", ""), ("cd", "x", ""), ("bd", "x", "7"),
+        // What could do more than colour is left out, and `ls` has a look for these.
+        ("pi", "x", "33"), ("so", "x", "01;35"), ("", "x", ""),
+    ]
+    for c in cases { std.test.assert_eq("${c.0} ${c.1}", f.look(c.0, c.1), c.2) }
+    assert Files.read("").look("di", "x") == "01;34"
+}
+
+/// Whatever `LS_COLORS` says, a look has only digits and separators.
+test "no other control sequence can get in" (seed: u64) {
+    let pieces = ["di", "=", ":", "\\", "1", ";", "\x1b", "[2J", "m", "*.a", "fi", "é", "\n"]
+    let x = seed * 7919 + 1
+    for _ in 0..300 {
+        let text = ""
+        for _ in 0..12 { x = (x * 1103515245 + 12345) % 2147483648; text.push(pieces[(x >> 8) % pieces.len()]) }
+        let f = Files.read(text)
+        for k in ["di", "fi", "tw ow st di"] { assert is_look(f.look(k, "x.a")) }
+    }
+}

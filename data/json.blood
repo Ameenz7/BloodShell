@@ -33,7 +33,7 @@ fn Table.add_object(mut t: Table, v: std.json.Value, n: u64) fails { Problem } {
                 .None => {
                     // A new column, which earlier rows do not have.
                     t.columns.push(keys[k].clone())
-                    for r in 0..t.rows.len() { t.rows[r].push(.Empty) }
+                    for r in 0..t.rows.len() { t.rows[r].cells.push(.Empty) }
                     row.push(.Empty)
                     t.columns.len() - 1
                 }
@@ -41,7 +41,7 @@ fn Table.add_object(mut t: Table, v: std.json.Value, n: u64) fails { Problem } {
         }
         row[c] = cell(values[k])
     }
-    t.rows.push(row)
+    t.rows.push(Row { cells: row })
 }
 
 /// What cannot be a value here stays JSON, so that it is not lost on the way to `to json`.
@@ -71,7 +71,7 @@ pub fn Table.to_json(t: Table) -> std.bytes.Bytes fails { Problem } {
             if c > 0 { out.push_str(", ") }
             out.push_str(keys[c])
             out.push_str(": ")
-            match t.rows[r][c] {
+            match t.rows[r].cells[c] {
                 .Empty => out.push_str("null"),
                 .Json { text } => out.push_str(text),
                 .Text { bytes } => {

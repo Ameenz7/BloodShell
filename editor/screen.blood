@@ -24,17 +24,17 @@ fn Layout.row(mut p: Layout) -> u64 { p.rows.len() - 1 }
 
 fn Layout.next_row(mut p: Layout, full: bool) {
     let i = p.row()
-    if !p.sgr.is_empty() { p.rows[i].bytes.push_str("\x1b[0m") }
+    if !p.sgr.is_empty() { p.rows[i].bytes.push_str(style.RESET) }
     p.rows[i].full = full
     p.rows.push(Row { bytes: std.bytes.Bytes.new() })
-    if !p.sgr.is_empty() { p.rows[i + 1].bytes.push_str("\x1b[${p.sgr}m") }
+    p.rows[i + 1].bytes.push_str(style.start(p.sgr))
     p.col = 0
 }
 
 fn Layout.style(mut p: Layout, sgr: str) {
     if p.sgr == sgr { return }
     let i = p.row()
-    p.rows[i].bytes.push_str(if sgr.is_empty() { "\x1b[0m" } else { "\x1b[0;${sgr}m" })
+    p.rows[i].bytes.push_str("${style.RESET}${style.start(sgr)}")
     p.sgr = sgr.clone()
 }
 
@@ -151,7 +151,7 @@ pub fn Screen.resize(mut s: Screen, cols: u64, rows: u64, prompt: str, text: str
 /// kept and marked: the spaces reach the next one only then.
 pub fn Screen.begin(mut s: Screen, mut out: std.bytes.Bytes) {
     s.below = 0
-    out.push_str("\x1b[7m%\x1b[0m")
+    out.push_str(style.paint("%", "7"))
     for _ in 1..s.cols { out.push_byte(' ') }
     out.push_str("\r\x1b[J")
 }

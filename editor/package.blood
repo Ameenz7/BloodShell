@@ -4,6 +4,7 @@ Package {
     caps: [.Env]
     deps: [
         Dep { name: "frontend", caps: [] }
+        Dep { name: "style", caps: [] }
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
     ]
     test_deps: [Dep { name: "vt", source: .Blood, allow_ffi: true }]

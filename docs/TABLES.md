@@ -78,7 +78,7 @@ A cell is text, a number, true or false, or empty. Fractions are exact; see [val
 ## Where tables go
 
 At a terminal a table is shown in aligned columns. Long values are cut with `…`, columns that do not fit are left out, and
-no more than 1000 rows are shown. The last line says what is missing. If the output of the whole script goes elsewhere, nothing is
+no more than 1000 rows are shown. The `name` of a file has the colours that `LS_COLORS` gives it, as in `ls`. The last line says what is missing. If the output of the whole script goes elsewhere, nothing is
 cut.
 
 A program, a file and `$( )` take text:

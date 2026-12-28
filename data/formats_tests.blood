@@ -7,10 +7,10 @@ priv fn describe(t: Table) -> str {
     let out = joined(t.columns, ",")
     for row in t.rows {
         out.push("|")
-        for i in 0..row.len() {
+        for i in 0..row.cells.len() {
             if i > 0 { out.push(",") }
-            let text = plain(row[i])
-            out.push(match row[i] { .Number { .. } => "n$text", .Fraction { .. } => "f$text", .Bool { .. } => "b$text", .Text { .. } => "'$text'", .Empty => "-", _ => "j$text" })
+            let text = plain(row.cells[i])
+            out.push(match row.cells[i] { .Number { .. } => "n$text", .Fraction { .. } => "f$text", .Bool { .. } => "b$text", .Text { .. } => "'$text'", .Empty => "-", _ => "j$text" })
         }
     }
     out
@@ -64,9 +64,9 @@ test "reading JSON" {
 
 test "writing" {
     let t = Table { columns: ["a", "b, c"], rows: [
-        [.Text { bytes: to_text("x \"y\"\n") }, .Number { value: -1 }],
-        [.Text { bytes: to_text(" z") }, .Empty],
-        [.Json { text: "1.5" }, .Bool { value: true }],
+        Row { cells: [.Text { bytes: to_text("x \"y\"\n") }, .Number { value: -1 }] },
+        Row { cells: [.Text { bytes: to_text(" z") }, .Empty] },
+        Row { cells: [.Json { text: "1.5" }, .Bool { value: true }] },
     ] }
     std.test.assert_eq("csv", std.text.from_utf8_lossy(t.to_csv().view_of()), "a,\"b, c\"\n\"x \"\"y\"\"\n\",-1\n\" z\",\n1.5,true\n")
     std.test.assert_eq("json", std.text.from_utf8_lossy(t.to_json()?.view_of()),
@@ -74,7 +74,7 @@ test "writing" {
     assert std.text.from_utf8_lossy(Table.new([]).to_json()?.view_of()) == "[]\n" && Table.new([]).to_csv().is_empty()
     let raw = std.bytes.Bytes.new()
     raw.push_byte(255)
-    match try (Table { columns: ["n"], rows: [[.Text { bytes: raw }]] }).to_json() {
+    match try (Table { columns: ["n"], rows: [Row { cells: [.Text { bytes: raw }] }] }).to_json() {
         .Ok(_) => assert false,
         .Err(e) => std.test.assert_eq("utf8", e.message, "to json: `n` is not UTF-8 text in row 1"),
     }
@@ -97,13 +97,13 @@ test "nothing is lost on the way" (seed: u64) {
                 }
                 row.push(if text.is_empty() { .Empty } else { .Text { bytes: to_text(text) } })
             }
-            t.rows.push(row)
+            t.rows.push(Row { cells: row })
         }
         let json = from_json(t.to_json()?.view_of())?
         if t.rows.len() > 0 { std.test.assert_eq("json", describe(json), describe(t)) }
         // CSV does not say what is text, so compare without kinds.
         let csv = from_csv(t.to_csv().view_of())?
         assert csv.rows.len() == t.rows.len()
-        for r in 0..t.rows.len() { for c in 0..3 { std.test.assert_eq("csv", plain(csv.rows[r][c]), plain(t.rows[r][c])) } }
+        for r in 0..t.rows.len() { for c in 0..3 { std.test.assert_eq("csv", plain(csv.rows[r].cells[c]), plain(t.rows[r].cells[c])) } }
     }
 }

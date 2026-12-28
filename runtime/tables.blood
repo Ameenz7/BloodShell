@@ -142,7 +142,7 @@ fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken
                 }
             }
         }
-        let out = table_text(table, to)?
+        let out = table_text(sh, table, to)?
         platform.write_to(1, out.view_of())?
         status
     } catch {
@@ -160,16 +160,26 @@ fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken
 
 fn tell(fd: i32, text: str) needs { platform.Unix } { platform.write_to(fd, std.bytes.of_str("bsh: $text\n")) ?? () }
 
+fn plainly(_row: data.Row, _column: u64, text: str) -> str { text.clone() }
+
 /// A table as text, if no command has said what kind of text.
-fn table_text(t: data.Table, to: Destination) -> std.bytes.Bytes
+fn table_text(sh: Shell, t: data.Table, to: Destination) -> std.bytes.Bytes
     needs { platform.Unix, std.sys.Stdio } fails { data.Problem } {
     match to {
         .Screen => {
             if std.sys.Stdio.is_tty(1) {
                 let (cols, _) = platform.terminal_size(1)
-                return data.to_text(t.layout(.Some(data.Room { width: cols, rows: SHOWN_ROWS })))
+                let room = data.Room { width: cols, rows: SHOWN_ROWS }
+                let looks = sh.env.get("LS_COLORS") ?? ""
+                if looks.is_empty() || !style.wanted(sh.env) { return data.to_text(t.layout(.Some(room), plainly)) }
+                let files = style.Files.read(looks)
+                let names = t.column(NAME)
+                return data.to_text(t.layout(.Some(room), { row, c, text =>
+                    if row.mark.is_empty() || names != .Some(c) { text.clone() }
+                    else { style.paint(text, files.look(row.mark, shown(row.cells[c].to_bytes() ?? std.bytes.Bytes.new()))) }
+                }))
             }
-            if t.columns.len() > 1 { return data.to_text(t.layout(.None)) }
+            if t.columns.len() > 1 { return data.to_text(t.layout(.None, plainly)) }
         }
         _ => {}
     }
@@ -198,8 +208,8 @@ fn keep_rows(mut sh: Shell, mut t: data.Table, condition: frontend.Expr)
     for c in used { sh.frames[f].blocks[b].push(Variable { name: t.columns[c].clone(), value: .Empty }) }
     for r in 0..rows.len() {
         sh.row = r + 1
-        for u in 0..used.len() { sh.frames[f].blocks[b][u].value = rows[r][used[u]].clone() }
-        if truth(mut sh, condition, condition_at(condition), "`where`")? { t.rows.push(std.mem.replace(mut rows[r], [])) }
+        for u in 0..used.len() { sh.frames[f].blocks[b][u].value = rows[r].cells[used[u]].clone() }
+        if truth(mut sh, condition, condition_at(condition), "`where`")? { t.rows.push(std.mem.replace(mut rows[r], data.Row { cells: [] })) }
     }
     sh.row = 0
     sh.leave_block()

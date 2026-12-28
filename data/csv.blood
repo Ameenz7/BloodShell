@@ -23,7 +23,7 @@ pub fn from_csv(src: [u8]) -> Table fails { Problem } {
         }
         let row: Vec<Value> = []
         for f in fields { row.push(if f.is_empty() { .Empty } else { .Text { bytes: f.clone() } }) }
-        t.rows.push(row)
+        t.rows.push(Row { cells: row })
     }
     for c in 0..t.columns.len() { find_kind(mut t, c) }
     t
@@ -83,12 +83,12 @@ fn CsvReader.field(mut r: CsvReader, src: [u8]) -> std.bytes.Bytes fails { Probl
 fn find_kind(mut t: Table, c: u64) {
     let kind = ""
     for row in t.rows {
-        let v = typed(row[c])
+        let v = typed(row.cells[c])
         if v is .Empty { continue }
         if v is .Text { .. } || (!kind.is_empty() && kind != v.kind()) { return }
         kind = v.kind()
     }
-    for r in 0..t.rows.len() { t.rows[r][c] = typed(t.rows[r][c]) }
+    for r in 0..t.rows.len() { t.rows[r].cells[c] = typed(t.rows[r].cells[c]) }
 }
 
 /// The number or truth value that a text says exactly, or else the value itself.
@@ -109,10 +109,10 @@ pub fn Table.to_csv(t: Table) -> std.bytes.Bytes {
     out.push_byte('\n')
     for row in t.rows {
         // A row with one empty cell would be a blank line, which readers skip.
-        if row.len() == 1 && row[0].is_blank() { out.push_str("\"\"\n"); continue }
-        for i in 0..row.len() {
+        if row.cells.len() == 1 && row.cells[0].is_blank() { out.push_str("\"\"\n"); continue }
+        for i in 0..row.cells.len() {
             if i > 0 { out.push_byte(',') }
-            put_field(mut out, (row[i].to_bytes() ?? std.bytes.Bytes.new()).view_of())
+            put_field(mut out, (row.cells[i].to_bytes() ?? std.bytes.Bytes.new()).view_of())
         }
         out.push_byte('\n')
     }

@@ -11,8 +11,9 @@ const GAP: str = "  "
 pub struct Room { pub width: u64, pub rows: u64 }
 
 /// The table in aligned columns under their names. In a limited `room`, long values are cut, columns
-/// and rows that do not fit are left out, and a last line says so.
-pub fn Table.layout(t: Table, room: Option<Room>) -> str {
+/// and rows that do not fit are left out, and a last line says so. `dress` can add to the text of a value what
+/// takes no room, such as colours. It comes last, so it cannot disturb the columns.
+pub fn Table.layout(t: Table, room: Option<Room>, dress: (Row, u64, str) -> str) -> str {
     if t.columns.len() == 0 { return "(empty)\n" }
     let count = t.rows.len()
     if room is .Some(r) { count = std.num.min(count, r.rows) }
@@ -22,7 +23,7 @@ pub fn Table.layout(t: Table, room: Option<Room>) -> str {
     for r in 0..count {
         let row: Vec<str> = []
         for c in 0..t.columns.len() {
-            let text = readable(t.rows[r][c].to_bytes() ?? std.bytes.Bytes.new())
+            let text = readable(t.rows[r].cells[c].to_bytes() ?? std.bytes.Bytes.new())
             widths[c] = std.num.max(widths[c], std.text.str_width(text))
             row.push(text)
         }
@@ -36,8 +37,8 @@ pub fn Table.layout(t: Table, room: Option<Room>) -> str {
     // A column's name stands where its values do.
     let right: Vec<bool> = []
     for c in 0..widths.len() { right.push(is_numeric(t, c)) }
-    put_row(mut out, names, widths, right)
-    for row in cells { put_row(mut out, row, widths, right) }
+    put_row(mut out, names, widths, right, { _, text => text.clone() })
+    for r in 0..count { put_row(mut out, cells[r], widths, right, { c, text => dress(t.rows[r], c, text) }) }
 
     let notes: Vec<str> = []
     if count < t.rows.len() { notes.push("${t.rows.len() - count} more rows") }
@@ -75,18 +76,19 @@ fn step(widths: Vec<u64>, widest: u64, excess: u64) -> u64 {
 fn is_numeric(t: Table, c: u64) -> bool {
     let any = false
     for row in t.rows {
-        match row[c] { .Number { .. } | .Fraction { .. } => any = true, .Empty => {}, _ => return false }
+        match row.cells[c] { .Number { .. } | .Fraction { .. } => any = true, .Empty => {}, _ => return false }
     }
     any
 }
 
-fn put_row(mut out: str, cells: Vec<str>, widths: Vec<u64>, right: Vec<bool>) {
+fn put_row(mut out: str, cells: Vec<str>, widths: Vec<u64>, right: Vec<bool>, dress: (u64, str) -> str) {
     let line = ""
     for i in 0..widths.len() {
         if i > 0 { line.push(GAP) }
         let text = cut(cells[i], widths[i])
         let space = " ".repeat(widths[i] - std.text.str_width(text))
-        if right[i] { line.push(space); line.push(text) } else { line.push(text); line.push(space) }
+        let dressed = dress(i, text)
+        if right[i] { line.push(space); line.push(dressed) } else { line.push(dressed); line.push(space) }
     }
     out.push(line.trim_end())
     out.push("\n")

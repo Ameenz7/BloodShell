@@ -7,4 +7,4 @@ blood lint
 mkdir -p build
 blood build bsh.main -o build/bsh
 blood build integration.main -o build/jobctl
-BSH_BIN="$PWD/build/bsh" JOBCTL_BIN="$PWD/build/jobctl" blood test
+BSH_BIN="$PWD/build/bsh" JOBCTL_BIN="$PWD/build/jobctl" BSH_EXAMPLES="$PWD/examples" blood test

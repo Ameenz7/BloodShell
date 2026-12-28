@@ -12,6 +12,7 @@ What exists today, then the decisions that shape what comes next.
 | `frontend` | lexer, parser, syntax tree (whose fractions are from `data`), and what an editor asks about unfinished source | none (`caps: []`) |
 | `platform` | programs, pipes, redirect files, `PATH` lookup, the terminal, the current directory | `ffi` |
 | `runtime` | shell state, word expansion, completion, built-ins, running scripts and pipelines | `Fs`, `Stdio`; needs `platform.Unix` |
+| `style` | how things look on a terminal: whether to use colours, their escape codes, `LS_COLORS` | none (`caps: []`) |
 | `tests` | tests that need a real terminal, and the job-control proof | `ffi` |
 
 The planned `execution` package turned out
@@ -62,6 +63,11 @@ the steps in `runtime/tables.blood`, which take one table and give the next, can
 
 **Fractions are decimal, not binary.** Prices and measurements are written in decimal, and `0.1 + 0.2 == 0.3` should hold. Blood has no
 decimal type and no 128-bit integers, so `data/decimal.blood` keeps the digits in a `BigInt`. Whole numbers stay `i64`.
+
+**One place writes colours.** The prompt, the line editor and tables all use `style`, which also decides from `NO_COLOR` and `TERM`
+whether there are any. `ls` is a program of its own and draws itself, so what it shares with tables is the setting, `LS_COLORS`; a test
+compares the two for all kinds but sockets and devices. `data` stays free of terminals: a row carries a `mark`, such as `di`, and the caller of
+`Table.layout` turns it into a look once the text has been cut and aligned.
 
 **An alias is syntax, not text.** The parser reads it as commands and puts them in the pipeline. Bash pastes its text into the line, so
 that `alias n='echo 2'` turns `n>file` into `echo 2>file`. The text of the aliases stands before the typed line in one buffer

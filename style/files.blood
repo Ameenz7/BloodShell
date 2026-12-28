@@ -1,0 +1,66 @@
+/// The looks of files, from `LS_COLORS`, which `ls` and other programs use too. So `ls` and a table show a
+/// file the same way, and there is one place to change it.
+namespace style
+
+/// What `ls` uses for the kinds that `LS_COLORS` does not name.
+const DEFAULTS: [(str, str); 12] = [("di", "01;34"), ("ln", "01;36"), ("pi", "33"), ("so", "01;35"), ("bd", "01;33"), ("cd", "01;33"),
+    ("ex", "01;32"), ("su", "37;41"), ("sg", "30;43"), ("st", "37;44"), ("ow", "34;42"), ("tw", "30;42")]
+
+/// Looks by kind, such as `di`, or by the end of a name, such as `*.zip`.
+pub struct Files { entries: Vec<(str, str)> }
+
+/// Reads `LS_COLORS`: entries `KEY=LOOK` between colons. A `\` makes the next character ordinary, so a dashed
+/// underline is `4\:5`. An entry that is anything but a look is left out.
+pub fn Files.read(text: str) -> Files {
+    let entries: Vec<(str, str)> = []
+    for d in DEFAULTS { entries.push((d.0.clone(), d.1.clone())) }
+    let key = std.bytes.Bytes.new()
+    let value = std.bytes.Bytes.new()
+    let in_value = false
+    let i: u64 = 0
+    while i <= text.len() {
+        let c: u8 = if i < text.len() { text.byte(i) } else { ':' }
+        i += 1
+        if c == ':' {
+            let look = std.text.from_utf8_lossy(value.view_of())
+            if in_value && !key.is_empty() && is_look(look) { entries.push((std.text.from_utf8_lossy(key.view_of()), look)) }
+            key.clear()
+            value.clear()
+            in_value = false
+            continue
+        }
+        if c == '=' && !in_value { in_value = true; continue }
+        if c == '\\' && i < text.len() { c = text.byte(i); i += 1 }
+        if in_value { value.push_byte(c) } else { key.push_byte(c) }
+    }
+    Files { entries }
+}
+
+/// The look of the file `name`. `kinds` are the keys that fit it, such as `or ln` for a link that leads nowhere:
+/// the first that has a look counts. An ordinary file, `fi`, goes by the end of its name.
+pub fn Files.look(f: Files, kinds: str, name: str) -> str {
+    for kind in kinds.split(" ") {
+        if kind == "fi" {
+            let lower = name.lower()
+            let i = f.entries.len()
+            // The last entry counts.
+            while i > 0 {
+                i -= 1
+                let key = f.entries[i].0
+                if key.starts_with("*") && lower.ends_with(key[1..key.len()].lower()) { return visible(f.entries[i].1) }
+            }
+        }
+        let look = visible(f.entry(kind))
+        if !look.is_empty() { return look }
+    }
+    ""
+}
+
+fn Files.entry(f: Files, key: str) -> str {
+    let i = f.entries.len()
+    while i > 0 { i -= 1; if f.entries[i].0 == key { return f.entries[i].1.clone() } }
+    ""
+}
+
+/// `0` and `00` say that there is no look.
+fn visible(look: str) -> str { if look == "0" || look == "00" { "" } else { look.clone() } }

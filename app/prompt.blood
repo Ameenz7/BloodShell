@@ -20,7 +20,7 @@ fn prompt(sh: runtime.Shell, coloured: bool) -> str needs { platform.Unix } {
             "dir" => shown_directory(sh),
             "status" => if sh.status == 0 { "" } else { "[${sh.status}] " },
             _ => match prompt_colour(name) {
-                .Some(sgr) => if coloured { "\x1b[${sgr}m" } else { "" },
+                .Some(sgr) => if coloured { style.start(sgr) } else { "" },
                 .None => {
                     // Not a name: the brace is itself, and another may follow it.
                     out = "$out{"
@@ -33,7 +33,7 @@ fn prompt(sh: runtime.Shell, coloured: bool) -> str needs { platform.Unix } {
         i = close + 1
     }
     // Colours must not run on into the line.
-    if coloured && out.contains("\x1b") { "$out\x1b[0m" } else { out }
+    if coloured && out.contains("\x1b") { "$out${style.RESET}" } else { out }
 }
 
 /// `text` without control characters other than line breaks: a directory's name must not be able to

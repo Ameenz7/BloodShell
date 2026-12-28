@@ -1,0 +1,5 @@
+Package {
+    name: "style"
+    version: "0.0.1"
+    caps: []
+}

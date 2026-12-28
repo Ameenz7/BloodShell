@@ -461,6 +461,13 @@ pub fn can_run(path: [u8]) -> bool needs { Unix } {
     can(file, X_OK) && !is_directory(path)
 }
 
+/// Whether there is something at `path`, and not only a link that leads nowhere.
+pub fn is_there(path: [u8]) -> bool needs { Unix } {
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(path)
+    can(file, F_OK)
+}
+
 /// Whether `path` is a directory, or a link to one. Only those exist with a slash after them.
 pub fn is_directory(path: [u8]) -> bool needs { Unix } {
     let as_dir = std.bytes.Bytes.new()

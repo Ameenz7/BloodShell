@@ -1,12 +1,15 @@
 /// `ls` and `ps` as tables.
 namespace runtime
 
+/// The column that has the look of the file.
+const NAME: str = "name"
+
 struct Listing { table: data.Table, problems: Vec<str> }
 
 /// The files in the only directory given, or else each path as it is. Sorted by name; with `hidden`, those
 /// that start with a dot too.
 fn list_files(paths: Vec<std.bytes.Bytes>, hidden: bool) -> Listing needs { std.sys.Fs, platform.Unix } {
-    let out = Listing { table: data.Table.new(["name", "kind", "size", "modified"]), problems: [] }
+    let out = Listing { table: data.Table.new([NAME, "kind", "size", "modified"]), problems: [] }
     let dir = if paths.len() == 0 { "." } else { shown(paths[0]) }
     if paths.len() > 1 || (paths.len() == 1 && !platform.is_directory(paths[0].view_of()) && !is_folder(dir)) {
         for p in paths { out.add(shown(p), shown(p)) }
@@ -32,19 +35,38 @@ fn Listing.add(mut l: Listing, name: str, path: str) needs { std.sys.Fs, platfor
         std.sys.IoError { kind, .. } => { l.problems.push("$path: ${kind.message()}"); return }
     }
     let kind = match info.kind { .File => "file", .Dir => "dir", .Symlink => "link", .Other => "other" }
-    l.table.rows.push([
+    let cells: Vec<data.Value> = [
         .Text { bytes: data.to_text(name) }, .Text { bytes: data.to_text(kind) }, .Number { value: info.len.to_i64() },
         .Text { bytes: data.to_text(platform.local_time(info.modified.ns / 1_000_000_000)) },
-    ])
+    ]
+    l.table.rows.push(data.Row { cells, mark: look_keys(info, path) })
+}
+
+/// The keys of `LS_COLORS` that fit a file, best first, chosen as `ls` does.
+fn look_keys(info: std.sys.Stat, path: str) -> str needs { platform.Unix } {
+    let mode = info.mode.to_u64()
+    match info.kind {
+        .Dir => match mode & 0o1002 { 0o1002 => "tw ow st di", 0o2 => "ow di", 0o1000 => "st di", _ => "di" },
+        .Symlink => if platform.is_there(std.bytes.of_str(path)) { "ln" } else { "or ln" },
+        .File => {
+            let keys = ""
+            if mode & 0o4000 != 0 { keys.push("su ") }
+            if mode & 0o2000 != 0 { keys.push("sg ") }
+            if mode & 0o111 != 0 { keys.push("ex ") }
+            if info.nlink > 1 { keys.push("mh ") }
+            "${keys}fi"
+        }
+        .Other => match mode & 0o170000 { 0o010000 => "pi", 0o140000 => "so", 0o060000 => "bd", 0o020000 => "cd", _ => "" },
+    }
 }
 
 fn list_processes() -> data.Table needs { std.sys.Fs } fails { std.sys.IoError } {
     let t = data.Table.new(["pid", "name", "user", "cpu", "memory"])
     for p in platform.processes()? {
-        t.rows.push([
+        t.rows.push(data.Row { cells: [
             .Number { value: p.pid }, .Text { bytes: data.to_text(p.name) }, .Text { bytes: data.to_text(p.user) },
             .Number { value: p.cpu }, .Number { value: p.memory },
-        ])
+        ] })
     }
     t
 }

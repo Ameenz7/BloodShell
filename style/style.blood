@@ -1,0 +1,29 @@
+/// The look of text on a terminal. Everything in the shell that writes colours does it with this, so that
+/// one place decides whether there are any and how they are written.
+///
+/// A look is a list of SGR parameters such as `1;32`, and empty for plain text.
+namespace style
+
+/// Ends every look.
+pub const RESET: str = "\x1b[0m"
+
+/// Begins a look, after whatever came before it.
+pub fn start(look: str) -> str { if look.is_empty() { "" } else { "\x1b[${look}m" } }
+
+/// `text` with a look, which ends with it.
+pub fn paint(text: str, look: str) -> str {
+    if look.is_empty() || text.is_empty() { text.clone() } else { "${start(look)}$text$RESET" }
+}
+
+/// Whether the user wants colours on a terminal, from `NO_COLOR` and `TERM`. Whether the output is one is a
+/// separate question.
+pub fn wanted(env: std.sys.EnvMap) -> bool {
+    let term = env.get("TERM") ?? ""
+    (env.get("NO_COLOR") ?? "").is_empty() && !term.is_empty() && term != "dumb"
+}
+
+/// Whether `look` can only change the look, and not control the terminal in some other way.
+fn is_look(look: str) -> bool {
+    for c in std.bytes.of_str(look) { if !(c >= '0' && c <= '9') && c != ';' && c != ':' { return false } }
+    true
+}

@@ -3,7 +3,11 @@
 namespace data
 
 /// Every row has one value for each column. A column may hold values of different kinds.
-pub struct Table { pub columns: Vec<str>, pub rows: Vec<Vec<Value>> }
+pub struct Table { pub columns: Vec<str>, pub rows: Vec<Row> }
+
+/// `mark` says what the row is about, for whoever shows it: see `Table.layout`. It is no value, so nothing
+/// can compute with it and it is not written to JSON or CSV.
+pub struct Row { pub cells: Vec<Value>, pub mark: str = "" }
 
 pub fn Table.new(move columns: Vec<str>) -> Table { Table { columns, rows: [] } }
 
@@ -41,8 +45,8 @@ pub fn Table.select(t: Table, names: Vec<str>) -> Table fails { Problem } {
     for n in names { from.push(t.need(n)?) }
     for row in t.rows {
         let kept: Vec<Value> = []
-        for i in from { kept.push(row[i].clone()) }
-        out.rows.push(kept)
+        for i in from { kept.push(row.cells[i].clone()) }
+        out.rows.push(Row { cells: kept, mark: row.mark.clone() })
     }
     out
 }
@@ -57,7 +61,7 @@ pub fn Table.sort_by(mut t: Table, name: str, descending: bool) fails { Problem 
     let c = t.need(name)?
     let first: Option<Value> = .None
     for r in 0..t.rows.len() {
-        let v = t.rows[r][c]
+        let v = t.rows[r].cells[c]
         if v is .Empty { continue }
         if v is .List { .. } | .Json { .. } { fail Problem { message: "`$name` cannot be sorted: row ${r + 1} has ${v.kind()}" } }
         match first {
@@ -68,9 +72,9 @@ pub fn Table.sort_by(mut t: Table, name: str, descending: bool) fails { Problem 
         }
     }
     t.rows.sort_by { a, b =>
-        if a[c] is .Empty || b[c] is .Empty { rank(a[c]).cmp(rank(b[c])) }
-        else if descending { compare(b[c], a[c]) }
-        else { compare(a[c], b[c]) }
+        if a.cells[c] is .Empty || b.cells[c] is .Empty { rank(a.cells[c]).cmp(rank(b.cells[c])) }
+        else if descending { compare(b.cells[c], a.cells[c]) }
+        else { compare(a.cells[c], b.cells[c]) }
     }
 }
 
@@ -89,7 +93,7 @@ fn compare(a: Value, b: Value) -> std.Ordering {
 pub fn Table.lines(t: Table) -> std.bytes.Bytes fails { Problem } {
     let out = std.bytes.Bytes.new()
     for r in 0..t.rows.len() {
-        let bytes = t.rows[r][0].to_bytes() ?? std.bytes.Bytes.new()
+        let bytes = t.rows[r].cells[0].to_bytes() ?? std.bytes.Bytes.new()
         if std.bytes.find_byte(bytes.view_of(), 0, bytes.len(), '\n') < bytes.len() {
             fail Problem { message: "`${t.columns[0]}` has a line break in row ${r + 1}, so it cannot be passed on as lines; use `to json`" }
         }
