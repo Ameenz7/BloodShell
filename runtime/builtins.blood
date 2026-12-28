@@ -32,12 +32,12 @@ fn Output.complain(mut io: Output, text: str) { io.err.push_str("bsh: $text\n") 
 
 /// Whether the command would change the shell, which it must not do from inside a pipeline.
 fn changes_shell(name: str, args: Vec<std.bytes.Bytes>) -> bool {
-    match name { "cd" => true, "exit" => true, "unset" => true, "fg" => true, "bg" => true, "wait" => true, "export" => args.len() > 1, _ => false }
+    match name { "cd" => true, "exit" => true, "unset" => true, "unalias" => true, "fg" => true, "bg" => true, "wait" => true, "export" => args.len() > 1, _ => false }
 }
 
 fn is_builtin(name: str) -> bool {
     match name {
-        "bg" | "cd" | "echo" | "exit" | "export" | "fg" | "jobs" | "pwd" | "unset" | "wait" => true,
+        "alias" | "bg" | "cd" | "echo" | "exit" | "export" | "fg" | "jobs" | "pwd" | "unalias" | "unset" | "wait" => true,
         _ => false,
     }
 }
@@ -51,6 +51,7 @@ fn run_builtin(mut sh: Shell, name: str, args: Vec<std.bytes.Bytes>, mut io: Out
     if name == "fg" { return fg(mut sh, args, mut io) }
     if name == "wait" { return wait_jobs(mut sh, args, mut io) }
     sh.status = match name {
+        "alias" => alias(sh, args, mut io),
         "bg" => bg(mut sh, args, mut io),
         "cd" => cd(mut sh, args, mut io),
         "echo" => echo(args, mut io),
@@ -58,6 +59,7 @@ fn run_builtin(mut sh: Shell, name: str, args: Vec<std.bytes.Bytes>, mut io: Out
         "jobs" => list_jobs(mut sh, mut io),
         "kill" => kill(mut sh, args, mut io),
         "pwd" => pwd(mut io),
+        "unalias" => unalias(mut sh, args, mut io),
         _ => unset(mut sh, args, mut io),
     }
     .Continue
@@ -74,6 +76,38 @@ fn exit(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> Flow {
     }
     sh.status = n.to_u8()
     .Exit
+}
+
+/// Lists aliases, in the form that makes them. `alias NAME = ...` is not a command: see `frontend`.
+fn alias(sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 {
+    if args.len() > 2 || (args.len() == 2 && shown(args[1]).contains("=")) {
+        io.complain("alias: write `alias NAME = COMMAND`, with spaces around the `=` and no quotes around the command")
+        return 2
+    }
+    let names: Vec<str> = []
+    for a in sh.aliases { if args.len() == 1 || a.name == shown(args[1]) { names.push(a.name.clone()) } }
+    if args.len() == 2 && names.len() == 0 { io.complain("alias: there is no alias `${shown(args[1])}`"); return 1 }
+    names.sort()
+    for n in names { for a in sh.aliases { if a.name == n { io.line(std.bytes.of_str("alias $n = ${std.text.from_utf8_lossy(a.text)}")) } } }
+    0
+}
+
+/// Forgets an alias. False if there is none.
+fn Shell.drop_alias(mut sh: Shell, name: str) -> bool {
+    let left: Vec<frontend.Definition> = []
+    for a in sh.aliases { if a.name != name { left.push(a.clone()) } }
+    let found = left.len() < sh.aliases.len()
+    sh.aliases = left
+    found
+}
+
+fn unalias(mut sh: Shell, args: Vec<std.bytes.Bytes>, mut io: Output) -> u8 {
+    if args.len() == 1 { io.complain("unalias: expected the name of an alias"); return 2 }
+    let status: u8 = 0
+    for i in 1..args.len() {
+        if !sh.drop_alias(shown(args[i])) { io.complain("unalias: there is no alias `${shown(args[i])}`"); status = 1 }
+    }
+    status
 }
 
 fn pwd(mut io: Output) -> u8 needs { platform.Unix } {

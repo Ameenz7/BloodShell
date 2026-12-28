@@ -10,6 +10,8 @@ pub enum Statement {
     Background { first: Step, rest: Vec<Chained>, at: u64, end: u64 }
     Let { name: str, value: Expr, at: u64 }
     Set { name: str, value: Expr, at: u64 }
+    /// `text` is the pipeline that `name` stands for.
+    Alias { name: str, text: Vec<u8>, at: u64 }
     Function { name: str, params: Vec<str>, body: Vec<Statement> }
     /// `if` and each `else if`; `otherwise` is empty without an `else`.
     If { branches: Vec<Branch>, otherwise: Vec<Statement> }

@@ -247,7 +247,7 @@ test "random input never traps" (seed: u64) {
 /// The same with pieces of code. The colours are worked out too, from the same tokens.
 test "random code never traps" (seed: u64) {
     let pieces = ["let ", "set ", "x", " = ", "if ", "else ", "for ", "in ", "while ", "fn ", "f(", ")", "{ ", " }", "[", "]",
-        "try ", "not ", "and ", "1", "+", "-", ">", "==", "'a'", "\"$$x", "\"", "$$(", ",", ";", "\n", " | ", "||", "return ", "break", "#"]
+        "try ", "not ", "and ", "1", "+", "-", ">", "==", "'a'", "\"$$x", "\"", "$$(", ",", ";", "\n", " | ", "||", "return ", "break", "#", "alias ", "alias x = "]
     let x = seed * 7919 + 1
     let trees: u64 = 0
     for _ in 0..5000 {
@@ -260,6 +260,8 @@ test "random code never traps" (seed: u64) {
             .Ok(s) => { let _ = show(s); trees += 1 }
             .Err(e) => assert e.at() <= src.len(),
         }
+        let with = Source.new(std.bytes.of_str(src), [Definition { name: "x", text: b"y | where a" }, Definition { name: "a", text: b"x" }])
+        if (try with.parse()) is .Err(e) { let _ = with.place("in", e.at()) }
         let end: u64 = 0
         for m in marks(std.bytes.of_str(src)) {
             assert m.from >= end && m.from <= m.to && m.to <= src.len()

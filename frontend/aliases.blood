@@ -1,0 +1,128 @@
+/// Short names for commands. An alias is read as commands of its own, which take the place of its name
+/// in a pipeline. It is not pasted into the text, so what follows the name cannot run into it, and every
+/// mistake keeps a true position.
+namespace frontend
+
+/// What an alias stands for: the source of one pipeline.
+pub struct Definition { pub name: str, pub text: Vec<u8> }
+
+/// Where the text of an alias starts in `Source.text`.
+pub struct Alias { name: str, at: u64 }
+
+/// Source that can use aliases. Their text stands before it, so that one offset can mean a place in
+/// either.
+pub struct Source { pub text: Vec<u8>, start: u64, aliases: Vec<Alias> }
+
+/// Ends the text of an alias: a comment stops at the line break and a pipeline at the `;`.
+const END: str = "\n;\n"
+
+pub fn Source.new(src: [u8], known: Vec<Definition>) -> Source {
+    let text = std.bytes.Bytes.new()
+    let aliases: Vec<Alias> = []
+    for d in known {
+        aliases.push(Alias { name: d.name.clone(), at: text.len() })
+        text.push_bytes(d.text)
+        text.push_str(END)
+    }
+    let start = text.len()
+    text.push_bytes(src)
+    Source { text: text.view_of().to_vec(), start, aliases }
+}
+
+pub fn Source.parse(s: Source) -> Script fails { ParseError } {
+    parse_from(s.text, Cursor { pos: s.start, aliases: s.aliases.clone() })?
+}
+
+/// `name:line:column` of an offset, or `alias NAME:line:column` if it is in one.
+pub fn Source.place(s: Source, name: str, at: u64) -> str {
+    let from = s.start
+    let what = name.clone()
+    if at < s.start { for a in s.aliases { if a.at <= at { from = a.at; what = "alias ${a.name}" } } }
+    let (line, col) = position(s.text[from..s.text.len()], at - from)
+    "$what:$line:$col"
+}
+
+/// Reads `alias NAME = PIPELINE`, whose first word is the current token. None if it is a command such as
+/// `alias` alone, which is then current again.
+fn Parser.alias(mut p: Parser, src: [u8]) -> Option<Statement> fails { ParseError } {
+    let at = p.at
+    p.advance(src)?
+    let name_at = p.at
+    let name = match p.tok { .Word { word } => plain_text(word), _ => "" }
+    p.advance(src)?
+    let equals = match p.tok { .Word { word } => plain_text(word) == "=", _ => false }
+    if !equals {
+        p.cur.pos = at
+        p.advance(src)?
+        return .None
+    }
+    check_name(name, name_at)?
+    p.advance(src)?
+    let from = p.at
+    // Checked as far as it can be alone. Other aliases in it are looked up when it is used, so that they can
+    // be made in any order.
+    let _ = p.commands(src, true)?
+    if p.tok is .And | .Or | .Ampersand {
+        fail .Syntax { at: p.at, message: "an alias stands for one command or pipeline; use a function for more" }
+    }
+    .Some(.Alias { name, text: src[from..p.at].to_vec(), at })
+}
+
+fn check_name(name: str, at: u64) fails { ParseError } {
+    if name == "alias" || name == "try" || is_table_word(name) || is_reserved(name) {
+        fail .Syntax { at, message: "`$name` is a word of the language and cannot be an alias" }
+    }
+    let fine = !name.is_empty() && name.byte(0) != '-'
+    for c in std.bytes.of_str(name) { if !is_name_byte(c) && c != '-' && c != '.' && c != '+' { fine = false } }
+    if !fine { fail .Syntax { at, message: "the name of an alias can have letters, digits, `_`, `-`, `.` and `+`" } }
+}
+
+/// Puts the commands of aliases in the place of their names. `for_table` says whether a command that takes a table
+/// comes after these.
+fn expand(src: [u8], commands: Vec<Command>, aliases: Vec<Alias>, depth: u64, for_table: bool) -> Vec<Command>
+    fails { ParseError } {
+    if aliases.len() == 0 { return commands.clone() }
+    let pieces: Vec<Vec<Command>> = []
+    let wanted = for_table
+    // From the end, as what a command is can depend on the next one.
+    let i = commands.len()
+    while i > 0 {
+        i -= 1
+        let piece = expand_one(src, commands[i], aliases, depth, wanted)?
+        wanted = takes_table(piece[0])
+        pieces.push(piece)
+    }
+    pieces.reverse()
+    let out: Vec<Command> = []
+    for piece in pieces { for c in piece { out.push(c.clone()) } }
+    out
+}
+
+fn expand_one(src: [u8], c: Command, aliases: Vec<Alias>, depth: u64, for_table: bool) -> Vec<Command> fails { ParseError } {
+    let name = plain_name(c)
+    // Before a table command these two belong to the language, whatever `alias ls = ls --color` says.
+    if for_table && (name == "ls" || name == "ps") { return [c.clone()] }
+    let found: Option<u64> = .None
+    // Its own name means the program in it, so `alias ls = ls -a` works and none can go round in circles.
+    let others: Vec<Alias> = []
+    for a in aliases { if a.name == name { found = .Some(a.at) } else { others.push(a.clone()) } }
+    let .Some(from) = found else { return [c.clone()] }
+    if depth >= MAX_DEPTH { fail .Syntax { at: c.at, message: "aliases are nested too deeply" } }
+    let p = Parser { cur: Cursor { pos: from, depth: depth + 1, aliases: others.clone() } }
+    p.advance(src)?
+    let out = expand(src, p.commands(src, true)?, others, depth + 1, for_table)?
+    let last = out.len() - 1
+    // Whatever does not fit there is the fault of the place where the alias is used.
+    for i in 0..out.len() { out[i].at = c.at }
+    for e in c.env { out[0].env.push(e.clone()) }
+    for i in 1..c.words.len() { out[last].words.push(c.words[i].clone()) }
+    let added = c.words.len() > 1
+    for r in c.redirects {
+        // The input is that of the whole pipeline.
+        if r is .Read { fd: 0, .. } { out[0].redirects.push(r.clone()) } else { out[last].redirects.push(r.clone()); added = true }
+    }
+    if added && out[last].condition is .Some(_) {
+        fail .Syntax { at: c.at, message: "nothing can be added to `$name`, as it ends in a condition" }
+    }
+    out
+}

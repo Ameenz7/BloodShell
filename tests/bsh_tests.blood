@@ -444,7 +444,7 @@ test "job control" {
 
 priv fn use_configured(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     s.expect("bsh: nope: command not found\r\n")?
-    s.expect("/.config/bsh/config.bsh:4:1: failed with status 127\r\n")?
+    s.expect("/.config/bsh/config.bsh:5:1: failed with status 127\r\n")?
     // One that takes too long can be cut short.
     s.expect("slow\r\n")?
     s.type_in("\x03")?
@@ -452,7 +452,25 @@ priv fn use_configured(mut s: Session) needs { pty.PtySys, std.os.Libc } fails {
     s.type_in("hello('Sam')\n")?
     s.expect("hi, Sam\r\n")?
     s.expect("me> ")?
+    // Its aliases work, with Tab, over several lines, and by the name that was typed.
+    s.type_in("procs | where pid == 1 |\n")?
+    s.expect("> ")?
+    s.type_in("select pid user\n")?
+    s.expect("\x1b[?2004lpid  user\r\n")?
+    s.expect("me> ")?
+    s.type_in("shou\tab''c\n")?
+    s.expect("got abc\r\n")?
+    s.expect("me> ")?
+    s.type_in("nap 42 &\n")?
+    s.expect("\x1b[?2004l[1] ")?
+    s.expect("me> ")?
+    s.type_in("jobs; kill %1; wait\n")?
+    s.expect("\x1b[?2004l[1] running  nap 42\r\n")?
+    s.expect("me> ")?
     // Scripts do not run it.
+    s.type_in("$$BSH_BIN -c 'shout'\n")?
+    s.expect("bsh: shout: command not found\r\n")?
+    s.expect("me> ")?
     s.type_in("$$BSH_BIN -c 'echo script; hello(1)'\n")?
     s.expect("script\r\nbsh: -c:1:14: there is no function `hello`\r\n")?
     s.expect("me> ")?
@@ -469,6 +487,7 @@ test "the configuration" {
         std.sys.Fs.write("${dir.path()}/.config/bsh/config.bsh", b"export BSH_PROMPT='me> ' BSH_HISTORY=
 let greeting = 'hi'
 fn hello(who) { echo \"$greeting, $who\" }
+alias procs = ps; alias nap = sleep; alias shout = echo got
 nope
 sh -c 'echo slow; exec sleep 30'
 export BSH_PROMPT='not reached> '

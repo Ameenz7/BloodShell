@@ -60,7 +60,7 @@ fn Background.describe(b: Background) -> str {
 fn Shell.text(sh: Shell, from: u64, to: u64) -> str {
     let out = std.bytes.Bytes.new()
     if sh.source < sh.sources.len() {
-        for c in sh.sources[sh.source].text.view_of()[from..to] { out.push_byte(if c < 32 || c == 127 { ' ' } else { c }) }
+        for c in sh.sources[sh.source].code.text.view_of()[from..to] { out.push_byte(if c < 32 || c == 127 { ' ' } else { c }) }
     }
     std.text.from_utf8_lossy(out.view_of()).trim().clone()
 }

@@ -266,3 +266,43 @@ test "output of a command" {
         provide { std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } { std.test.assert_eq(c.0, outcome(c.0, PROGRAMS)?, c.1) }
     }
 }
+
+/// Each line is typed at the prompt.
+priv fn typed(lines: str) -> str
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let sh = Shell { env: std.sys.EnvMap.from([("X", "1")])?, mode: .OwnGroup }
+    for line in lines.split("\n") { let _ = run_source(mut sh, "input", std.bytes.of_str(line)) }
+    "${std.sys.Stdio.Capture.stdout_text()?}${std.sys.Stdio.Capture.stderr_text()?}${sh.status}"
+}
+
+test "aliases at the prompt" {
+    let how = "write `alias NAME = COMMAND`, with spaces around the `=` and no quotes around the command"
+    let cases = [
+        ("alias hi = echo hello $$X # greets\nhi 'a  b'", "hello 1 a  b\n0"),
+        // The variable is read when it is used, and the alias when a line is read.
+        ("alias v = echo $$X\nexport X=2; v", "2\n0"),
+        ("alias v = echo a; v", "bsh: v: command not found\n127"),
+        ("alias echo = echo +\necho a", "+ a\n0"),
+        ("alias b = echo 2\nalias a = echo 1 # x\nalias b = echo 3\nalias\nalias b\nb", "alias a = echo 1 # x\nalias b = echo 3\nalias b = echo 3\n3\n0"),
+        ("alias a = echo 1\nunalias a b", "bsh: unalias: there is no alias `b`\n1"),
+        ("alias a = echo 1\nunalias a\na", "bsh: a: command not found\n127"),
+        ("alias b", "bsh: alias: there is no alias `b`\n1"),
+        ("unalias", "bsh: unalias: expected the name of an alias\n2"),
+        ("alias ll='ls -l'", "bsh: alias: $how\n2"),
+        ("alias ll ls", "bsh: alias: $how\n2"),
+        // A mistake in an alias is found there, and its use where it was typed.
+        ("alias w = echo x$$nope\nw", "bsh: alias w:1:6: `$$nope` is not defined\n2"),
+        ("alias w = where a > 1\necho; w", "bsh: input:1:7: `where` needs a table before it\n2"),
+        ("alias a = echo 1\nnope; a; echo $$?", "1\n0\nbsh: nope: command not found\n0"),
+        // A function keeps what it was made with.
+        ("alias a = echo 1\nfn f() { a }\nunalias a\nf()", "1\n0"),
+    ]
+    for c in cases {
+        provide { std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } { std.test.assert_eq(c.0, typed(c.0)?, c.1) }
+    }
+    provide { std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } {
+        std.test.assert_eq("script", outcome("if true { alias a = b }")?, "bsh: t:1:11: aliases are only for the prompt; use a function in a script\n2")
+    }
+    let sh = Shell { env: std.sys.EnvMap.from([("X", "1")])?, mode: .Shared, aliases: [frontend.Definition { name: "p", text: b"ps" }] }
+    assert is_unfinished(sh, b"p | where a >") && !is_unfinished(sh, b"p | where a > 1") && is_unfinished(sh, b"p | where a > 1 |")
+}

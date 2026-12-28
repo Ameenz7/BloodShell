@@ -1,0 +1,106 @@
+namespace frontend
+
+priv fn known(list: Vec<(str, str)>) -> Vec<Definition> {
+    let out: Vec<Definition> = []
+    for d in list { out.push(Definition { name: d.0.clone(), text: std.bytes.of_str(d.1).clone() }) }
+    out
+}
+
+priv fn read(src: str, list: Vec<(str, str)>) -> str {
+    let s = Source.new(std.bytes.of_str(src), known(list))
+    match try s.parse() { .Ok(script) => show(script), .Err(e) => "${s.place("in", e.at())} ${e.message()}" }
+}
+
+test "aliases" {
+    let list: Vec<(str, str)> = [
+        ("ll", "ls -l "), ("ls", "ls --color # note"), ("n", "echo 2"), ("top", "ps | sort-by memory desc | first 5"), ("..", "cd .."),
+        ("procs", "ps"), ("big", "where size > 5"), ("a", "b x"), ("b", "a y"), ("log", "sh -c 'x; y' > out"), ("deep", "echo $$(n)"),
+        ("bad", "cat x | where a > 1"), ("long", "a1 |\n b1"),
+    ]
+    let cases = [
+        ("ll /tmp", "[ls][--color][-l][/tmp]"),
+        // Every place where a command can stand.
+        ("n; n && n || n &", "[echo][2]; [echo][2] && [echo][2] || [echo][2] &"),
+        ("x | n | y", "[x] | [echo][2] | [y]"),
+        ("if try n { n }", "if (try [echo][2]) { [echo][2] }"),
+        ("let v = $$(n)", "let v = [\"$$([echo][2])\"]"),
+        ("deep", "[echo][$$([echo][2])]"),
+        // And only there.
+        ("echo n ll", "[echo][n][ll]"),
+        ("'n'; \"n\"; \\n; n()", "[\"n\"]; [\"n\"]; [\"n\"]; n()"),
+        // What follows cannot run into it.
+        ("n>f", "[echo][2] 1>[f]"),
+        ("log 2>e z", "[sh][-c][\"x; y\"][z] 1>[out] 2>[e]"),
+        // Its own name inside is the program, also by way of another alias.
+        ("ls", "[ls][--color]"),
+        ("a; b", "[a][y][x]; [b][x][y]"),
+        ("X=1 n", "X=[1] [echo][2]"),
+        ("..", "[cd][..]"),
+        ("long z", "[a1] | [b1][z]"),
+        // Tables are known only once the aliases are.
+        ("procs | where cpu > 5", "[ps] | [where] (cpu > 5)"),
+        ("top | to csv < f", "[ps] | [sort-by][memory][desc] | [first][5] | [to][csv] 0<[f]"),
+        ("top < f", "[ps] 0<[f] | [sort-by][memory][desc] | [first][5]"),
+        ("ls | big", "[ls] | [where] (size > 5)"),
+        ("ls | cat", "[ls][--color] | [cat]"),
+        // Mistakes, where they are.
+        ("echo; big", "in:1:7 `where` needs a table before it"),
+        ("ls | big 7", "in:1:6 nothing can be added to `big`, as it ends in a condition"),
+        ("echo x; bad", "in:1:9 `where` needs a table, but `cat` gives text; put `from json` or `from csv` between them"),
+        ("n | where a > 1", "in:1:5 `where` needs a table, but `echo` gives text; put `from json` or `from csv` between them"),
+        ("n\nn (", "in:2:3 unexpected `(`; quote it to use it in an argument"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, read(c.0, list), c.1) }
+}
+
+test "making aliases" {
+    let cases = [
+        ("alias ll = ls -l", "alias ll = ls -l"),
+        ("alias a = b | c; d", "alias a = b | c; [d]"),
+        ("if x { alias a = b }", "if x { alias a = b  }"),
+        ("alias big = where size > 5 and kind == 'file'", "alias big = where size > 5 and kind == 'file'"),
+        ("alias a = b |\nc", "alias a = b |\nc"),
+        // These are commands.
+        ("alias; alias ll; 'alias' a = b", "[alias]; [alias][ll]; [\"alias\"][a][=][b]"),
+        ("alias ll='ls -l'", "[alias][ll=\"ls -l\"]"),
+        ("echo | alias a = b", "[echo] | [alias][a][=][b]"),
+        ("alias a = b && c", "in:1:13 an alias stands for one command or pipeline; use a function for more"),
+        ("alias a = b &", "in:1:13 an alias stands for one command or pipeline; use a function for more"),
+        ("alias where = b", "in:1:7 `where` is a word of the language and cannot be an alias"),
+        ("alias if = b", "in:1:7 `if` is a word of the language and cannot be an alias"),
+        ("alias a/b = c", "in:1:7 the name of an alias can have letters, digits, `_`, `-`, `.` and `+`"),
+        ("alias 'a' = c", "in:1:7 the name of an alias can have letters, digits, `_`, `-`, `.` and `+`"),
+        ("alias a = ", "in:1:11 expected a command"),
+        ("alias a = b 'c", "in:1:13 expected a closing `'`"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, read(c.0, []), c.1) }
+    assert (try Source.new(b"alias a = b |", []).parse()) is .Err(.Incomplete { .. })
+}
+
+/// A mistake inside an alias is found there.
+test "places in aliases" {
+    let s = Source.new(b"x\ny", known([("a", "b"), ("long", "c |\n d")]))
+    assert s.place("in", s.start + 2) == "in:2:1" && s.place("in", 0) == "alias a:1:1"
+    let at = s.aliases[1].at
+    assert s.place("in", at) == "alias long:1:1" && s.place("in", at + 5) == "alias long:2:2"
+}
+
+/// The same as writing out what they stand for.
+test "aliases mean their text" (seed: u64) {
+    let list: Vec<(str, str)> = [("p", "x 'a b' $$V"), ("q", "p 1 | y"), ("r", "z \"$$(p)\" | q")]
+    let full = [("p", "x 'a b' $$V"), ("q", "x 'a b' $$V 1 | y"), ("r", "z \"$$(x 'a b' $$V)\" | x 'a b' $$V 1 | y")]
+    let around = [("", ""), ("", " w"), ("k | ", ""), ("k $$(", ")"), ("k && ", " > f"), ("if try ", " { k }"), ("k; ", " | k\nk")]
+    let x = seed * 7919 + 1
+    for _ in 0..200 {
+        let a = ""
+        let b = ""
+        for _ in 0..3 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            let n = (x >> 6) % list.len()
+            let w = around[(x >> 12) % around.len()]
+            a.push("${w.0}${list[n].0}${w.1}\n")
+            b.push("${w.0}${full[n].1}${w.1}\n")
+        }
+        std.test.assert_eq(a, read(a, list), read(b, []))
+    }
+}

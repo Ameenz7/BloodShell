@@ -101,6 +101,8 @@ echo "$bytes bytes"
 
 A function can be used above the place where it is written. To pipe what one prints, use `$(name(...))`.
 
+Aliases are only for the prompt, so that a script means the same for everyone. In a script, use a function.
+
 ## In the background
 
 ```bsh

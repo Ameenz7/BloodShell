@@ -32,6 +32,8 @@ struct Walk {
     target: bool = false
     /// Whether that command is after a `|`, where the words for tables are special.
     piped: bool = false
+    /// What comes next in `alias NAME = `: 1 the name, 2 the `=`, and 0 elsewhere.
+    alias: u64 = 0
     blocks: u64 = 0
     before_block: bool = false
     /// Open brackets in code, and whether only a call's arguments are code.
@@ -41,7 +43,7 @@ struct Walk {
 
 fn Walk.mark(mut w: Walk, from: u64, kind: MarkKind) { w.marks.push(Mark { from, to: w.cur.pos, kind }) }
 
-fn Walk.new_statement(mut w: Walk) { w.code = false; w.command = true; w.target = false; w.piped = false; w.brackets = 0; w.call = false }
+fn Walk.new_statement(mut w: Walk) { w.code = false; w.command = true; w.target = false; w.piped = false; w.brackets = 0; w.call = false; w.alias = 0 }
 
 fn Walk.open_block(mut w: Walk) { w.new_statement(); w.blocks += 1; w.before_block = false }
 
@@ -115,6 +117,19 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
                 w.code = special != "break" && special != "continue"
                 w.command = false
                 w.before_block = special != "let" && special != "set" && special != "return"
+            } else if names_command && plain_text(word) == "alias" && w.cur.pos < src.len() {
+                w.mark(at, .Keyword)
+                w.command = false
+                w.alias = 1
+            } else if w.alias == 1 {
+                w.alias = 2
+                // A new name, which nothing can complete.
+                if w.cur.pos == src.len() { return false }
+            } else if w.alias == 2 && plain_text(word) == "=" {
+                w.mark(at, .Operator)
+                w.new_statement()
+                // Such as in `alias big = where size > 1000`.
+                w.piped = true
             } else if names_command && w.piped && is_table_word(plain_text(word)) && w.cur.pos < src.len() {
                 w.mark(at, .Keyword)
                 w.code = plain_text(word) == "where"
@@ -130,13 +145,14 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
                 } else {
                     mark_word(src, at, w.cur.pos, mut w.marks)
                 }
+                w.alias = 0
                 w.target = false
                 if w.cur.pos == src.len() { w.last = .Some(LastWord { word, quote: 0, command: names_command, piped: w.piped }); return false }
             }
         }
         .Redirect { .. } => { w.mark(at, .Operator); w.target = true }
         .Close if w.brackets > 0 => { w.brackets -= 1; w.code = true }
-        _ => { w.mark(at, .Operator); w.command = true; w.target = false; w.piped = pipe }
+        _ => { w.mark(at, .Operator); w.command = true; w.target = false; w.alias = 0; w.piped = pipe }
     }
     true
 }

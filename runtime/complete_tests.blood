@@ -12,6 +12,7 @@ test "completion" {
         assert run_source(mut Shell.new(std.sys.EnvMap.from([("PATH", "/usr/bin:/bin")])?, .Shared), "t",
             std.bytes.of_str("chmod +x $d/bin/exx-run")) == .Continue
         let sh = Shell.new(std.sys.EnvMap.from([("HOME", d.clone()), ("PATH", "$d/bin")])?, .Shared)
+        sh.aliases = [frontend.Definition { name: "exx-long", text: b"ls" }, frontend.Definition { name: "zz", text: b"ls" }]
         // What is typed, with `|` at the cursor; what is added; how many names fit.
         let cases: Vec<(str, str, u64)> = [
             ("cat ~/on|", r"e\ file ", 1),
@@ -28,9 +29,12 @@ test "completion" {
             ("cat ~/b|", "in/", 1),
             ("cat ~/|", "", 7),
             ("cat < ~/su|", "b/", 1),
-            ("ls | exx|", "-run ", 1),
+            ("ls | exx|", "-", 2),
             ("ls exx|", "", 0),
             ("exp|", "ort ", 1),
+            ("zz|", " ", 1),
+            ("alias n = exp|", "ort ", 1),
+            ("alias o|", "", 0),
             ("~/o|", "", 0),
             ("~/s|", "ub/", 1),
             ("cat ~/none|", "", 0),

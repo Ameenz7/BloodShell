@@ -99,7 +99,7 @@ fn Session.read(mut s: Session, terminal: platform.Terminal) -> Entry
                     return .End
                 }
                 .Enter => {
-                    if (try frontend.parse(std.bytes.of_str(s.line.text))) is .Err(.Incomplete { .. }) {
+                    if runtime.is_unfinished(s.sh, std.bytes.of_str(s.line.text)) {
                         s.line.insert("\n")
                         continue
                     }
@@ -131,7 +131,7 @@ fn Session.read_plain(s: Session, terminal: platform.Terminal) -> Entry
                         return if text.is_empty() { .End } else { .Text { text: std.text.from_utf8_lossy(text.view_of()) } }
                     }
                 }
-                if !((try frontend.parse(text.view_of())) is .Err(.Incomplete { .. })) {
+                if !runtime.is_unfinished(s.sh, text.view_of()) {
                     return .Text { text: std.text.from_utf8_lossy(text.view_of()) }
                 }
                 std.sys.Stdio.write_err_bytes("> ")?

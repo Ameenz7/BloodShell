@@ -25,7 +25,7 @@ fn is_table_word(text: str) -> bool {
 }
 
 /// A word written plainly, or nothing.
-fn plain_text(w: Word) -> str { std.text.from_utf8_lossy(plain(w) ?? []) }
+pub fn plain_text(w: Word) -> str { std.text.from_utf8_lossy(plain(w) ?? []) }
 
 /// The name of a command, or nothing if it is not written plainly.
 pub fn plain_name(c: Command) -> str { plain_text(c.words[0]) }
@@ -42,8 +42,11 @@ pub fn role(commands: Vec<Command>, i: u64) -> Role {
 
 /// Whether the command at `i` takes a table.
 fn wants_table(commands: Vec<Command>, i: u64) -> bool {
-    if i >= commands.len() { return false }
-    match plain_name(commands[i]) { "where" | "select" | "sort-by" | "first" | "to" => true, _ => false }
+    i < commands.len() && takes_table(commands[i])
+}
+
+fn takes_table(c: Command) -> bool {
+    match plain_name(c) { "where" | "select" | "sort-by" | "first" | "to" => true, _ => false }
 }
 
 /// How many commands from `i` on hand a table from one to the next. 0 for an ordinary command.
@@ -64,6 +67,8 @@ pub fn Role.makes_table(r: Role) -> bool { r == .Source || r == .Read || r == .C
 
 /// Refuses a pipeline in which text meets a command for tables, or the other way round.
 fn check_tables(commands: Vec<Command>) fails { ParseError } {
+    // Only an alias can begin with one.
+    if commands[0].condition is .Some(_) { fail .Syntax { at: commands[0].at, message: "`where` needs a table before it" } }
     for i in 1..commands.len() {
         let name = plain_name(commands[i])
         let before = role(commands, i - 1)

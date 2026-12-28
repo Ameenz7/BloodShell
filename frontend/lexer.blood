@@ -5,8 +5,8 @@ namespace frontend
 /// Deepest nesting of `$(...)`, so that hostile input cannot exhaust the stack.
 const MAX_DEPTH: u64 = 64
 
-@derive(Copy)
-pub struct Cursor { pub pos: u64 = 0, pub depth: u64 = 0 }
+/// Where to read next, how deep that is, and the aliases that a `$(...)` there can use.
+pub struct Cursor { pub pos: u64 = 0, pub depth: u64 = 0, aliases: Vec<Alias> = [] }
 
 @derive(Copy, Eq)
 pub enum RedirectOp { Read, Write, Append, CopyIn, CopyOut, Both, BothAppend }
@@ -89,7 +89,7 @@ fn skip_lines(src: [u8], mut cur: Cursor) {
 
 /// If the next line begins with `|`, moves to it and answers true.
 fn join_next_line(src: [u8], mut cur: Cursor) -> bool {
-    let ahead = cur
+    let ahead = Cursor { pos: cur.pos }
     skip_lines(src, mut ahead)
     if peek(src, ahead.pos) != '|' || peek(src, ahead.pos + 1) == '|' { return false }
     cur.pos = ahead.pos

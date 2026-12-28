@@ -25,6 +25,8 @@ test "colour marks" {
         ("f('x') || ls", "Keyword:f Quoted:'x' Operator:|| Command:ls"),
         ("echo { }", "Command:echo"),
         ("ls | where a > 1 | first 2 # x", "Command:ls Operator:| Keyword:where Variable:a Operator:| Keyword:first Comment:# x"),
+        ("alias big = where a > 1 | ls # x", "Keyword:alias Operator:= Keyword:where Variable:a Operator:| Command:ls Comment:# x"),
+        ("alias ll\nls = x; alias", "Keyword:alias Command:ls Operator:; Command:alias"),
         ("first | ls; where", "Command:first Operator:| Command:ls Operator:; Command:where"),
     ]
     for c in cases { std.test.assert_eq(c.0, shown(c.0), c.1) }

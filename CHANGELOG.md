@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Aliases for the prompt: `alias ll = ls -l`, also for pipelines; `alias` lists them and `unalias` removes one.
 - Tables: `where`, `select`, `sort-by`, `first`, `from` and `to` for JSON and CSV, with `ls` and `ps` as sources (M6).
 - Exact fractions in code, JSON and CSV: `where price > 9.99`, and `7.0 / 2` is `3.5`. `7 / 2` is still `3`.
 - `column("unit price")` in `where`, for columns whose names are not plain words.

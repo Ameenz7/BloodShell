@@ -63,6 +63,11 @@ the steps in `runtime/tables.blood`, which take one table and give the next, can
 **Fractions are decimal, not binary.** Prices and measurements are written in decimal, and `0.1 + 0.2 == 0.3` should hold. Blood has no
 decimal type and no 128-bit integers, so `data/decimal.blood` keeps the digits in a `BigInt`. Whole numbers stay `i64`.
 
+**An alias is syntax, not text.** The parser reads it as commands and puts them in the pipeline. Bash pastes its text into the line, so
+that `alias n='echo 2'` turns `n>file` into `echo 2>file`. The text of the aliases stands before the typed line in one buffer
+(`frontend.Source`), so an offset is enough to say where a mistake is, in either. While an alias is read it is not known itself, so
+none can go round in circles. It must happen before tables are checked, as in `procs | where cpu > 5`.
+
 **The parser decides what works on tables**, in `frontend/tables.blood`. So `cat x | where a > 1` is refused before anything
 runs, and a pipeline without table commands takes the same path as before.
 

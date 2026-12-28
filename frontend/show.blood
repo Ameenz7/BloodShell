@@ -26,6 +26,7 @@ fn show_statement(s: Statement) -> str {
         .Background { first, rest, at, .. } => "${show_statement(.Chain { first: first.clone(), rest: rest.clone(), at })} &",
         .Let { name, value, .. } => "let $name = ${show_expr(value)}",
         .Set { name, value, .. } => "set $name = ${show_expr(value)}",
+        .Alias { name, text, .. } => "alias $name = ${std.text.from_utf8_lossy(text)}",
         .Function { name, params, body } => {
             let names = ""
             for i in 0..params.len() { names = "$names${if i > 0 { ", " } else { "" }}${params[i]}" }

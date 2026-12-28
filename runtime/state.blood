@@ -12,6 +12,8 @@ pub struct Shell {
     /// Variables: the script's own first, then those of each function that is running.
     frames: Vec<Frame> = []
     functions: Vec<Function> = []
+    /// Short names for what is typed at the prompt. A script has none, so that it means the same for everyone.
+    aliases: Vec<frontend.Definition> = []
     /// What is running and what defined the functions, for messages. `source` is the current one.
     sources: Vec<Source> = []
     source: u64 = 0
@@ -33,7 +35,7 @@ pub struct Shell {
     returned: Option<data.Value> = .None
 }
 
-struct Source { name: str, text: Vec<u8> }
+struct Source { name: str, code: frontend.Source }
 
 struct Variable { name: str, value: data.Value }
 
@@ -140,8 +142,7 @@ fn Shell.leave_block(mut sh: Shell) {
 /// `name:line:column` of an offset in what is running.
 fn Shell.place(sh: Shell, at: u64) -> str {
     if sh.source >= sh.sources.len() { return "bsh" }
-    let (line, col) = frontend.position(sh.sources[sh.source].text, at)
-    "${sh.sources[sh.source].name}:$line:$col"
+    sh.sources[sh.source].code.place(sh.sources[sh.source].name, at)
 }
 
 pub fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bsh: $text") }

@@ -12,11 +12,18 @@ pub fn run_source(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.F
         if !used { sh.sources.truncate(count - 1) }
     }
     sh.source = sh.sources.len()
-    sh.sources.push(Source { name: name.clone(), text: src.to_vec() })
-    match try frontend.parse(src) {
+    let code = frontend.Source.new(src, sh.aliases)
+    let parsed = try code.parse()
+    sh.sources.push(Source { name: name.clone(), code })
+    match parsed {
         .Ok(script) => run_script(mut sh, script),
         .Err(e) => { complain("${sh.place(e.at())}: ${e.message()}"); sh.status = 2; .Broken }
     }
+}
+
+/// Whether `src` needs another line, as after `|` or in a block.
+pub fn is_unfinished(sh: Shell, src: [u8]) -> bool {
+    (try frontend.Source.new(src, sh.aliases).parse()) is .Err(.Incomplete { .. })
 }
 
 /// Runs the configuration of an interactive shell. A failed command does not end it, but is reported with
@@ -160,6 +167,12 @@ fn run_code(mut sh: Shell, st: frontend.Statement) -> Flow
                 let flow = run_block(mut sh, body)
                 if after_turn(mut sh, flow)? { break }
             }
+        }
+        .Alias { name, text, at } => {
+            if sh.mode != .OwnGroup { fail sh.mistake(at, "aliases are only for the prompt; use a function in a script") }
+            let _ = sh.drop_alias(name)
+            sh.aliases.push(frontend.Definition { name: name.clone(), text: text.clone() })
+            sh.status = 0
         }
         .Return { value } => {
             if value is .Some(e) { sh.returned = .Some(eval(mut sh, e)?) }

@@ -23,6 +23,7 @@ script    = { statement ( ";" | newline ) | chain "&" }
 statement = chain | "let" name "=" expr | "set" name "=" expr
           | "if" expr block { "else" "if" expr block } [ "else" block ]
           | "for" name "in" expr block | "while" expr block | "break" | "continue"
+          | "alias" word "=" pipeline
           | "fn" name "(" [ name { "," name } ] ")" block | "return" [ expr ]
 block     = "{" script "}"
 chain     = step { ( "&&" | "||" ) step }
@@ -32,6 +33,9 @@ call      = name "(" [ expr { "," expr } ] ")"
 
 - In a block, a word that is only an unquoted `}` ends the block, also after a command: `{ echo hi }`.
   After `try` in a condition, a lone `{` begins the block. Elsewhere both are ordinary.
+- `alias NAME = pipeline` ends where the pipeline does. The parser puts those commands in the place of an unquoted
+  `NAME` that is the first word of a command, and not a call. Arguments and output redirects are added to the last of them, `<` and
+  `NAME=word` to the first. In its own text the name means the program. `alias` without ` = ` is an ordinary command.
 - `fn` stands only outside blocks. `return` stands only in a function, `break` and `continue` in a loop.
 - `else` follows its `}` on the same line.
 
@@ -50,7 +54,7 @@ From loosest to tightest: `or`; `and`; `not`; `== != < <= > >=`; `+ -`; `* / %`.
 - Text must be quoted. A bare name is a variable, and `$name` outside quotes is an error.
 - `try` takes one pipeline or call, up to the end of the line, a `;`, a `)`, or the `{` of a condition's block.
 - A line can break after `=`, an operator or a comma, and inside `[ ]` and the brackets of a call.
-- Numbers are whole and have 64 bits. A result that does not fit is an error.
+- Whole numbers have 64 bits, and fractions up to 100 digits. A result that does not fit is an error.
 
 ## Commands
 

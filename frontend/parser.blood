@@ -19,8 +19,10 @@ struct Parser {
 }
 
 /// Parses a whole script.
-pub fn parse(src: [u8]) -> Script fails { ParseError } {
-    let p = Parser { cur: Cursor {} }
+pub fn parse(src: [u8]) -> Script fails { ParseError } { parse_from(src, Cursor {})? }
+
+fn parse_from(src: [u8], cur: Cursor) -> Script fails { ParseError } {
+    let p = Parser { cur: cur.clone() }
     p.advance(src)?
     let script = p.script(src)?
     if p.tok is .Close { fail .Syntax { at: p.at, message: "unexpected `)`" } }
@@ -30,7 +32,7 @@ pub fn parse(src: [u8]) -> Script fails { ParseError } {
 /// Parses the inside of `$(...)`; `open` is the offset of its `$`. Leaves `cur` after the `)`.
 fn parse_output(src: [u8], mut cur: Cursor, open: u64) -> Script fails { ParseError } {
     if cur.depth >= MAX_DEPTH { fail .Syntax { at: open, message: "commands are nested too deeply" } }
-    let p = Parser { cur: Cursor { pos: cur.pos, depth: cur.depth + 1 }, at: open }
+    let p = Parser { cur: Cursor { pos: cur.pos, depth: cur.depth + 1, aliases: cur.aliases.clone() }, at: open }
     p.advance(src)?
     let script = p.script(src)?
     if !(p.tok is .Close) { fail .Incomplete { at: open, wanted: "a closing `)`" } }
@@ -70,6 +72,7 @@ fn Parser.script(mut p: Parser, src: [u8]) -> Script fails { ParseError } {
 fn Parser.statement(mut p: Parser, src: [u8]) -> Statement fails { ParseError } {
     let word = keyword(p.tok)
     if !word.is_empty() { return p.code_statement(src, word)? }
+    if p.tok is .Word { word: first } { if plain_text(first) == "alias" { if p.alias(src)? is .Some(st) { return st } } }
     let at = p.at
     let first = p.step(src)?
     let rest: Vec<Chained> = []
@@ -104,8 +107,16 @@ fn Parser.step(mut p: Parser, src: [u8]) -> Step fails { ParseError } {
 }
 
 fn Parser.pipeline(mut p: Parser, src: [u8]) -> Pipeline fails { ParseError } {
+    let written = p.commands(src, false)?
+    let commands = expand(src, written, p.cur.aliases, p.cur.depth, false)?
+    check_tables(commands)?
+    Pipeline { commands, end: p.at }
+}
+
+/// Reads commands joined by `|`. `piped` says whether the first is after one too.
+fn Parser.commands(mut p: Parser, src: [u8], piped: bool) -> Vec<Command> fails { ParseError } {
     let commands: Vec<Command> = []
-    commands.push(p.command(src, false)?)
+    commands.push(p.command(src, piped)?)
     loop {
         if (p.tok is .Newline) && join_next_line(src, mut p.cur) { p.advance(src)? }
         if !(p.tok is .Pipe) { break }
@@ -113,8 +124,7 @@ fn Parser.pipeline(mut p: Parser, src: [u8]) -> Pipeline fails { ParseError } {
         p.skip_newlines(src)?
         commands.push(p.command(src, true)?)
     }
-    check_tables(commands)?
-    Pipeline { commands, end: p.at }
+    commands
 }
 
 fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { ParseError } {

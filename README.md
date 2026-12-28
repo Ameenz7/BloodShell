@@ -60,16 +60,22 @@ Without such a command after them, `ls` and `ps` are the usual programs. See [pi
 export BSH_PROMPT='{cyan}{dir}{reset} $ '
 export EDITOR=vi
 
+alias ll = ls -l
+alias top5 = ps | sort-by memory desc | first 5
+
 fn mkcd(dir) {
     mkdir -p $dir
     cd $dir
 }
 ```
 
-Then `mkcd('new')` makes a directory and goes there. A change counts from the next `bsh` you start.
+Then `ll /tmp` runs `ls -l /tmp`, and `mkcd('new')` makes a directory and goes there. A change counts from the next `bsh` you start.
 
 - If a command in it fails, `bsh` says where and goes on. A mistake in code ends the configuration, but not the shell.
   Ctrl-C skips the rest.
+- An alias is a short name for a command or a pipeline. What you type after it is added at the end. `alias` lists them,
+  `unalias ll` removes one, and `"ls"` in quotes is the program even if `ls` is an alias. `ls` and `ps` before a table command, as in
+  `ls | where size > 5`, never use one. An alias works from the next line on, and only in what you type. For more than that, write a function.
 - Scripts do not run it, so they work the same for everyone.
 - `BSH_CONFIG` names another file. Start `BSH_CONFIG= bsh` to run none.
 
@@ -135,7 +141,7 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 ## Known limits
 
 - No here-documents, no tables in variables, and what a function prints can be piped only through `$(...)`.
-- No aliases: a function is called as `name()`. No way to load another file into the shell, no undo in the editor, and completion does not know the options of programs.
+- No way to load another file into the shell, no undo in the editor, and completion does not know the options of programs.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
 - A command inside `$(...)` cannot be paused, as its output is needed. `fg` and `bg` work only at the prompt.
