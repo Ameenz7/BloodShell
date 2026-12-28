@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Suggestions from the history while typing, as in fish and zsh-autosuggestions: → takes one.
 - `install.sh` installs `bsh` for the current user.
 - `source FILE` loads functions and variables from another file.
 - Sizes in code: `where size > 1mb`, also `kb gb tb`, and `kib mib gib tib` for steps of 1024.

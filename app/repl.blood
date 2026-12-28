@@ -22,11 +22,16 @@ fn Session.prompt(s: Session) -> str needs { platform.Unix } {
     }
 }
 
-/// Draws the line; without colours of what might still change once it is `done`.
+/// Draws the line, and after it a suggestion unless it is `done`. Without colours nobody could tell the two apart, so then
+/// there is none.
 fn Session.draw(mut s: Session, done: bool, mut out: std.bytes.Bytes) needs { platform.Unix } {
     let marks = if s.coloured { colours(s.sh, s.line.text) } else { [] }
     let shown = s.prompt()
-    s.screen.draw(shown, s.line.text, if done { s.line.text.len() } else { s.line.caret }, marks, mut out)
+    let end = s.line.text.len()
+    let look = style.suggestion_look(s.sh.env)
+    let offer = if done || !s.coloured || look.is_empty() { "" } else { s.line.offer() }
+    if !offer.is_empty() { marks.push(editor.Colour { from: end, to: end + offer.len(), sgr: look }) }
+    s.screen.draw(shown, "${s.line.text}$offer", if done { end } else { s.line.caret }, marks, mut out)
 }
 
 fn Session.complete(mut s: Session, mut out: std.bytes.Bytes) needs { std.sys.Fs, platform.Unix } {

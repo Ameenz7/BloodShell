@@ -24,11 +24,15 @@ At the prompt you get colours, history, completion and editing over several line
 |---|---|
 | Tab | completes a command or file; lists the choices if there are several |
 | Up, Down (Ctrl-P, Ctrl-N) | older and newer commands, or the row above and below |
+| → or End at the end of the line | takes the grey suggestion; Ctrl-→ or Alt-F takes one word of it |
 | Ctrl-R | searches the history; again for an older match, Esc to cancel |
 | Alt-Enter | starts a new row. Enter does too while a quote is open or the line ends in `\|` |
 | Ctrl-A, Ctrl-E, Alt-B, Alt-F | start and end of the row, a word back and forward |
 | Ctrl-W, Ctrl-U, Ctrl-K, then Ctrl-Y | cuts a word, to the start, to the end; puts it back |
 | Ctrl-L, Ctrl-C, Ctrl-D | clears the screen, drops the line, leaves the shell |
+
+While you type, the newest command from the history that begins like yours is shown in grey after the cursor. Enter runs only what
+you typed or took.
 
 Pasted text never runs until you press Enter.
 
@@ -36,7 +40,8 @@ Pasted text never runs until you press Enter.
 |---|---|
 | `BSH_PROMPT` | the prompt, such as `'{green}{dir}{reset} {status}$ '`. Colours: `red green yellow blue magenta cyan bold dim`. `{status}` shows a failed command's number, such as `[1]` |
 | `BSH_HISTORY` | the history file; empty for none. Normally `~/.local/state/bsh/history`, readable only by you |
-| `NO_COLOR` | turns colours off |
+| `BSH_SUGGESTION_STYLE` | the look of suggestions, such as `38;2;120;120;120`; normally `90`, which is grey. Empty for no suggestions |
+| `NO_COLOR` | turns colours off, and suggestions too, as they would look like typed text |
 
 A command that starts with a space is not saved.
 

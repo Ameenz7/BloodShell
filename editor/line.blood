@@ -30,6 +30,11 @@ pub struct Line {
     /// What Ctrl-K, Ctrl-U, Ctrl-W and the like removed last, for Ctrl-Y.
     removed: str = ""
     search: Option<Search> = .None
+    /// What the user sees after the line as a suggestion. Empty once the line has changed, so that no key can accept what was
+    /// never on the screen.
+    offered: str = ""
+    /// Whether the line came from the history as it is, where a suggestion would be in the way.
+    recalled: bool = false
 }
 
 pub fn Line.new(move history: Vec<str>) -> Line {
@@ -59,12 +64,55 @@ pub fn Line.searching(l: Line) -> Option<(str, bool)> {
     match l.search { .Some(s) => .Some((s.query.clone(), s.missed)), .None => .None }
 }
 
+/// How the newest entry that begins with the line goes on. Whoever calls this shows it, and then a key can accept it.
+pub fn Line.offer(mut l: Line) -> str {
+    l.offered = ""
+    if l.recalled || l.search is .Some(_) || l.caret < l.text.len() || l.text.trim().is_empty() { return "" }
+    let last = std.text.prev_grapheme(l.text, l.text.len())
+    let i = l.history.len()
+    while i > 0 {
+        i -= 1
+        let entry = l.history[i]
+        if entry.len() <= l.text.len() || !entry.starts_with(l.text) { continue }
+        // An accent that belongs to the last letter cannot be shown apart from it.
+        if std.text.next_grapheme(entry, last) != l.text.len() { continue }
+        l.offered = entry[l.text.len()..entry.len()].clone()
+        break
+    }
+    l.offered.clone()
+}
+
+/// Takes the suggestion if the key moves right from the end of the line: all of it, or a word.
+fn Line.take_offer(mut l: Line, code: u32, mods: u8) -> bool {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let alt = mods & terminal.MOD_ALT != 0
+    if l.offered.is_empty() || l.caret < l.text.len() { return false }
+    let right = code == terminal.KEY_RIGHT
+    let word = (right && (ctrl || alt)) || (alt && code == 'f')
+    let all = !word && !alt && (right || code == terminal.KEY_END || (ctrl && (code == 'e' || code == 'f')))
+    if !word && !all { return false }
+    let from = l.caret
+    let rest = l.offered.clone()
+    l.insert(rest)
+    if word {
+        l.caret = from
+        l.caret = l.word_right()
+        l.offered = l.text[l.caret..l.text.len()].clone()
+        l.text = l.text[0..l.caret].clone()
+    }
+    true
+}
+
 fn Line.show(mut l: Line, text: str) {
+    l.offered = ""
+    l.recalled = true
     l.text = text.clone()
     l.caret = text.len()
 }
 
 pub fn Line.insert(mut l: Line, text: str) {
+    l.offered = ""
+    l.recalled = false
     l.text = "${l.text[0..l.caret]}$text${l.text[l.caret..l.text.len()]}"
     l.caret += text.len()
 }
@@ -77,6 +125,8 @@ pub fn Line.paste(mut l: Line, raw: str) {
 
 fn Line.remove(mut l: Line, from: u64, to: u64, keep: bool) {
     if from == to { return }
+    l.offered = ""
+    l.recalled = false
     if keep { l.removed = l.text[from..to].clone() }
     l.text = "${l.text[0..from]}${l.text[to..l.text.len()]}"
     l.caret = from
@@ -207,6 +257,7 @@ pub fn Line.key(mut l: Line, code: u32, mods: u8) -> Action {
     if std.mem.replace(mut l.search, .None) is .Some(s) {
         if l.search_key(move s, code, ctrl, typed) { return .Edited }
     }
+    if l.take_offer(code, mods) { return .Edited }
     let end = l.text.len()
     if ctrl {
         match code {

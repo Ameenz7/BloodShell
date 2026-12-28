@@ -22,6 +22,13 @@ pub fn wanted(env: std.sys.EnvMap) -> bool {
     (env.get("NO_COLOR") ?? "").is_empty() && !term.is_empty() && term != "dumb"
 }
 
+/// The look of what the prompt suggests, from `BSH_SUGGESTION_STYLE`: grey, unless it says otherwise. Empty if there shall be
+/// no suggestions.
+pub fn suggestion_look(env: std.sys.EnvMap) -> str {
+    let look = env.get("BSH_SUGGESTION_STYLE") ?? "90"
+    if is_look(look) { look } else { "90" }
+}
+
 /// Whether `look` can only change the look, and not control the terminal in some other way.
 fn is_look(look: str) -> bool {
     for c in std.bytes.of_str(look) { if !(c >= '0' && c <= '9') && c != ';' && c != ':' { return false } }

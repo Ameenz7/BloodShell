@@ -107,6 +107,9 @@ them into place in a program then cannot overwrite one still needed, as in `3>&1
 uses that. Its `Host` was not used: it takes over the terminal, handles suspending itself and draws in an
 area of fixed height, which conflicts with giving the terminal to jobs.
 
+**A suggestion can be taken only once it has been drawn.** `Line.offer` finds it for the drawing, and any change to the line drops it. So keys that arrive
+together cannot accept a command nobody saw.
+
 **Keys go in and text comes out.** `editor` never touches a terminal. Its tests feed it bytes and check the
 result on Blood's `vt` emulator. `app` connects it to the real one.
 

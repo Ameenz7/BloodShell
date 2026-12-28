@@ -8,6 +8,13 @@ test "whether to use colours" {
     for c in cases { assert wanted(std.sys.EnvMap.from(c.0)?) == c.1 }
 }
 
+test "the look of suggestions" {
+    assert suggestion_look(std.sys.EnvMap.from([])?) == "90"
+    for c in [("", ""), ("2;3", "2;3"), ("1m\x1b[2J", "90")] {
+        assert suggestion_look(std.sys.EnvMap.from([("BSH_SUGGESTION_STYLE", c.0.clone())])?) == c.1
+    }
+}
+
 test "painting" {
     assert paint("a", "1;32") == "\x1b[1;32ma\x1b[0m" && paint("a", "") == "a" && paint("", "1") == ""
 }

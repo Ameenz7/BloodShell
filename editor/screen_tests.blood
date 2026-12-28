@@ -75,14 +75,15 @@ test "random editing shows what the line holds" (seed: u64) {
                     .Paste { text } => l.paste(text),
                 }
             }
+            let ghost = l.offer()
             assert l.caret <= l.text.len() && l.text.is_char_boundary(l.caret)
             let out = std.bytes.Bytes.new()
-            s.draw("$$ ", l.text, l.caret, [], mut out)
+            s.draw("$$ ", "${l.text}$ghost", l.caret, [], mut out)
             t.feed(out.view_of())
             let fresh = vt.Terminal.new(5, cols)
             let once = std.bytes.Bytes.new()
             let whole = Screen.new(cols, 5)
-            whole.draw("$$ ", l.text, l.caret, [], mut once)
+            whole.draw("$$ ", "${l.text}$ghost", l.caret, [], mut once)
             fresh.feed(once.view_of())
             std.test.assert_eq("${l.text} at ${l.caret}", seen(t, 5), seen(fresh, 5))
         }

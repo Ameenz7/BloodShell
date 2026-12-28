@@ -55,6 +55,38 @@ test "history" {
     std.test.assert_eq("added", press(mut l, "\x10"), "pwd|")
 }
 
+/// Types `bytes`, looks at the suggestion, and then presses `keys`.
+priv fn suggested(mut l: Line, bytes: str, keys: str) -> str {
+    l.reset()
+    let _ = press(mut l, bytes)
+    let offer = l.offer()
+    "<$offer> ${press(mut l, keys)}"
+}
+
+test "suggestions" {
+    let l = Line.new(["git log", "git push --force origin", "ls", "git status", "echo a\necho b", "e\u{301}t", "git push"])
+    let cases = [
+        // The newest that begins like the line and goes on.
+        ("git", "", "< push> git|"), ("git s", "", "<tatus> git s|"), ("git push", "", "< --force origin> git push|"),
+        ("git push --force origin", "", "<> git push --force origin|"), ("it", "", "<> it|"), ("", "", "<> |"), (" ", "", "<>  |"), ("echo a", "", "<\necho b> echo a|"),
+        // The keys that take all of it, and those that take a word.
+        ("git", "\x1b[C", "< push> git push|"), ("git", "\x1b[F", "< push> git push|"), ("git", "\x05", "< push> git push|"), ("git", "\x06", "< push> git push|"),
+        ("git push ", "\x1b[1;5C", "<--force origin> git push --force|"), ("git push ", "\x1bf\x1bf", "<--force origin> git push --force origin|"),
+        ("git push ", "\x1bf\x1b[C", "<--force origin> git push --force origin|"),
+        // Any other key leaves it.
+        ("git", "\x1b[D\x1b[C", "< push> git|"), ("git", " \x1b[C", "< push> git |"), ("git", "\x7f\x1b[C", "< push> gi|"), ("git", "\x01", "< push> |git"),
+        // None inside the line, or for one that came from the history, until it is changed.
+        ("git\x1b[D", "\x1b[C\x1b[C", "<> git|"), ("git\x1b[A", "", "<> git push|"), ("\x1b[A\x7f\x7f\x7f\x7f", "", "<push> git |"), ("\x12git\x05", "", "<> git push|"),
+        // Not an accent without its letter.
+        ("e", "", "<cho a\necho b> e|"),
+    ]
+    for c in cases { std.test.assert_eq("${c.0} ${c.1}", suggested(mut l, c.0, c.1), c.2) }
+    std.test.assert_eq("accent", suggested(mut Line.new(["e\u{301}t"]), "e", "\x1b[C"), "<> e|")
+    // What was never shown cannot be taken.
+    l.reset()
+    std.test.assert_eq("too fast", press(mut l, "git\x1b[C\x05"), "git|")
+}
+
 test "history search" {
     let l = Line.new(["git log", "ls", "git push", "pwd"])
     std.test.assert_eq("newest", press(mut l, "draft\x12git"), "|git push")

@@ -706,6 +706,7 @@ priv fn use_example(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { st
     s.expect("\x1b[?2004lfolder\r\nlink\r\n")?
     s.expect("~ $$ ")?
     keep_table(mut s)?
+    follow(mut s)?
     // Addresses, quoted or not, up to the `;`, and in a table.
     s.type_in("echo \"see https://a.b/c.\" https://d.e;")?
     s.expect("\x1b[33m\"see \x1b[0m\x1b[38;2;160;158;157mhttps://a.b/c\x1b[0m\x1b[33m.\"\x1b[0m \x1b[0m\x1b[38;2;160;158;157mhttps://d.e\x1b[0m\x1b[1m;")?
@@ -735,6 +736,34 @@ priv fn keep_table(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std
     s.expect("\x1b[32m$$t")?
     s.type_in("\n")?
     s.expect("\x1b[?2004lname    kind  size  modified\r\n\x1b[1;38;2;165;32;0mfolder\x1b[0m  dir ")?
+    s.expect("~ $$ ")?
+}
+
+/// Suggestions from the history: grey, gone when the line runs, and taken by a key.
+priv fn follow(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.type_in("echo one 'two'\n")?
+    s.expect("\x1b[?2004lone two\r\n")?
+    s.expect("~ $$ ")?
+    s.type_in("echo o")?
+    s.expect("\x1b[90mne 'two'\x1b[0m")?
+    // Enter runs only what was typed.
+    s.type_in("\n")?
+    s.expect("\x1b[?2004lo\r\n")?
+    s.expect("~ $$ ")?
+    s.type_in("echo on")?
+    s.expect("\x1b[90me 'two'\x1b[0m")?
+    s.type_in("\x1b[C")?
+    s.expect("\x1b[33m'two'\x1b[0m")?
+    s.type_in("\n")?
+    s.expect("\x1b[?2004lone two\r\n")?
+    s.expect("~ $$ ")?
+    // Turned off, and on again.
+    s.type_in("export BSH_SUGGESTION_STYLE=\n")?
+    s.expect("\x1b[?2004l")?
+    s.expect("~ $$ ")?
+    s.type_in("echo on")?
+    s.expect("\x1b[32mecho\x1b[0m on\r\x1b[11C")?
+    s.type_in("\x03")?
     s.expect("~ $$ ")?
 }
 
