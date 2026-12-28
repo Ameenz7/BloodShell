@@ -80,6 +80,9 @@ def page(name):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{here} - BloodShell</title>
+<meta property="og:title" content="{here} - BloodShell">
+<meta property="og:image" content="https://ameenz7.github.io/BloodShell/preview.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../icon.png" type="image/png" sizes="192x192">
 <link rel="icon" href="../icon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" href="../icon.png">
