@@ -9,7 +9,7 @@
 | M4 Interactive editing | **done** on Debian x86-64 |
 | M5 Scripting | **done** on Debian x86-64 |
 | M6 Job control, configuration, structured pipelines | **done** on Debian x86-64 |
-| M7 macOS and Windows | next |
+| M7 macOS and Windows | dropped: BloodShell is for Linux |
 
 ## M0 acceptance
 

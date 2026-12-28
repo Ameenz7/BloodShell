@@ -155,6 +155,11 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
             if piped && changes_shell(name, args) {
                 fail ExpandError { message: "$name: cannot change the shell from inside a pipeline" }
             }
+            if name == "source" {
+                if c.redirects.len() > 0 { fail ExpandError { message: "source: its output cannot be redirected; use `$$(source FILE)`" } }
+                let flow = load(mut sh, args)?
+                return .Done { status: sh.status, flow: if flow == .Stop { .Continue } else { flow } }
+            }
             let before = sh.status
             let io = Output.new()
             let flow = run_builtin(mut sh, name, args, mut io)

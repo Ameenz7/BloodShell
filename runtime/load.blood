@@ -1,0 +1,82 @@
+/// `source FILE`: runs a file in this shell, so that its functions and variables stay.
+namespace runtime
+
+/// How many files can be loading at once, so that one that loads itself cannot exhaust the stack.
+const MAX_LOADING: u64 = 50
+
+/// The directory of the file `path`, from `/`, so that a later `cd` does not change what it means.
+fn directory_of(path: str) -> str needs { platform.Unix } {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i + 1 } }
+    let dir = path[0..end].clone()
+    if dir.starts_with("/") { return dir }
+    match platform.directory() { .Some(now) => "${shown(now)}/$dir", .None => dir }
+}
+
+/// `path` without links, `.` and `..`, so that a file is known by one name.
+fn known_as(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.resolve(path)).ok() ?? path.clone() }
+
+/// The outermost variables.
+fn Shell.outermost(sh: Shell) -> Vec<str> {
+    let out: Vec<str> = []
+    if sh.frames.len() > 0 { for v in sh.frames[0].blocks[0] { out.push(v.name.clone()) } }
+    out
+}
+
+/// Notes which variables the file made: those that are not in `before`.
+fn Shell.remember(mut sh: Shell, file: str, before: Vec<str>) {
+    let names: Vec<str> = []
+    for n in sh.outermost() { if !before.contains(n) { names.push(n.clone()) } }
+    let kept: Vec<Loaded> = []
+    for l in sh.loaded { if l.path != file { kept.push(l.clone()) } }
+    kept.push(Loaded { path: file.clone(), names })
+    sh.loaded = kept
+}
+
+/// Runs `args[1]`. A path is relative to the file that says it, and at the prompt to the current directory. The file runs outside
+/// every block and function, wherever the command stands. As in a script, a failed command ends it. If it ran before, the
+/// variables that it made then are gone first: so it can be loaded again, also by two files that both need it.
+fn load(mut sh: Shell, args: Vec<std.bytes.Bytes>) -> Flow
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { ExpandError, std.sys.IoError } {
+    if args.len() != 2 { fail ExpandError { message: "source: expected one file" } }
+    if sh.loading >= MAX_LOADING { fail ExpandError { message: "source: files load each other more than $MAX_LOADING deep" } }
+    let path = shown(args[1])
+    let dir = if sh.source < sh.sources.len() { sh.sources[sh.source].dir.clone() } else { "" }
+    if !path.starts_with("/") { path = "$dir$path" }
+    let src = std.sys.Fs.read(path)?
+
+    // Only the outermost variables stay in reach.
+    let frames = std.mem.replace(mut sh.frames, [])
+    let outer: Vec<Variable> = []
+    if frames.len() > 0 { outer = std.mem.replace(mut frames[0].blocks[0], []) }
+    sh.frames.push(Frame { blocks: [outer] })
+    let file = known_as(path)
+    let old: Vec<str> = []
+    for l in sh.loaded { if l.path == file { old = l.names.clone() } }
+    for n in old { sh.forget(n) }
+    let before = sh.outermost()
+    let (source, table_file, replace) = (sh.source, sh.table_file, sh.replace)
+    // These are about the command `source`, not about those in the file.
+    sh.table_file = 0
+    sh.replace = false
+    sh.loading += 1
+
+    sh.source = sh.sources.len()
+    let mine = sh.source
+    // Without aliases, so that a file means the same for everyone.
+    let flow = run_new_source(mut sh, path, directory_of(path), src, [], false)
+
+    sh.remember(file, before)
+    let used = false
+    for f in sh.functions { if f.source == mine { used = true } }
+    if !used && sh.sources.len() == mine + 1 { sh.sources.truncate(mine) }
+    sh.loading -= 1
+    sh.source = source
+    sh.table_file = table_file
+    sh.replace = replace
+    if frames.len() > 0 {
+        frames[0].blocks[0] = std.mem.replace(mut sh.frames[0].blocks[0], [])
+        sh.frames = frames
+    }
+    flow
+}

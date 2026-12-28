@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `source FILE` loads functions and variables from another file.
+- Sizes in code: `where size > 1mb`, also `kb gb tb`, and `kib mib gib tib` for steps of 1024.
+- `x == ""` and `x != ""` also work if `x` is a number or true or false.
 - `BSH_URL_STYLE` gives web addresses a look, at the prompt and in tables.
 - **Changed:** the example configuration no longer changes the look of symbolic links.
 - Rows and cells: `big[0]`, `big[0].name`, `row["unit price"]`, `for row in big { }`, and `big.count`, `big.columns`, `big.empty`.

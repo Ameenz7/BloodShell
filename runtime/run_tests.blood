@@ -306,3 +306,14 @@ test "aliases at the prompt" {
     let sh = Shell { env: std.sys.EnvMap.from([("X", "1")])?, mode: .Shared, aliases: [frontend.Definition { name: "p", text: b"ps" }] }
     assert is_unfinished(sh, b"p | where a >") && !is_unfinished(sh, b"p | where a > 1") && is_unfinished(sh, b"p | where a > 1 |")
 }
+
+test "whether something is empty" {
+    let cases = [
+        ("let x = [5 == '', '' == 1.5, true == '', 5 != '', '' != false, '' == '']; echo $$x", "false false false true true true\n0"),
+        ("let x = 5 == 'x'", "bsh: t:1:11: cannot compare a number with text; `number(...)` turns text into a number\n2"),
+        ("let x = [] == ''", "bsh: t:1:12: cannot compare a list with text\n2"),
+    ]
+    for c in cases {
+        provide { std.sys.SystemFs, platform.Unix, std.sys.Stdio.Capture } { std.test.assert_eq(c.0, outcome(c.0)?, c.1) }
+    }
+}

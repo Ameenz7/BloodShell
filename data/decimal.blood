@@ -43,6 +43,25 @@ pub fn decimal(text: str) -> Option<Decimal> {
     .Some(Decimal { digits: if negative { value.neg() } else { value }, places })
 }
 
+/// The number of bytes that `number` of a unit is, such as `1.5` and `mb`, in capitals or not. A thousand steps by 1000 without an `i`, and by 1024
+/// with one. None if there is no such unit, and `Empty` if the number is too large.
+pub fn size(number: str, unit: str) -> Option<Value> {
+    let (step, times): (u64, u64) = match unit.lower() {
+        "kb" => (1000, 1), "mb" => (1000, 2), "gb" => (1000, 3), "tb" => (1000, 4),
+        "kib" => (1024, 1), "mib" => (1024, 2), "gib" => (1024, 3), "tib" => (1024, 4),
+        _ => return .None,
+    }
+    let by: u64 = 1
+    for _ in 0..times { by *= step }
+    let .Some(n) = decimal(number) else { return .Some(.Empty) }
+    let .Some(out) = n.times(Decimal { digits: std.bigint.BigInt.from_u64(by), places: 0 }) else { return .Some(.Empty) }
+    let .Ok((whole, rest)) = try out.digits.div_rem(ten_to(out.places)) else { return .Some(.Empty) }
+    let value: Option<i64> = try std.num.parse_i64(whole.to_str())
+    if value is .None { return .Some(.Empty) }
+    if rest.is_zero() { if value is .Some(n) { return .Some(.Number { value: n }) } }
+    .Some(.Fraction { value: std.Box.new(out) })
+}
+
 fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 pub fn Decimal.to_text(d: Decimal) -> str {

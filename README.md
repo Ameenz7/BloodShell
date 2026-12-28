@@ -81,6 +81,8 @@ let first = big[0].name
 
 Without such a command after them, `ls` and `ps` are the usual programs. See [pipelines with tables](docs/TABLES.md).
 
+Sizes can be written as in `where size > 1mb`.
+
 ## Configuration
 
 `~/.config/bsh/config.bsh` is a script that runs before the first prompt. Its variables and functions stay:
@@ -98,7 +100,8 @@ fn mkcd(dir) {
 }
 ```
 
-Then `ll /tmp` runs `ls -l /tmp`, and `mkcd('new')` makes a directory and goes there. A change counts from the next `bsh` you start.
+Then `ll /tmp` runs `ls -l /tmp`, and `mkcd('new')` makes a directory and goes there. A change counts from the next `bsh` you start, or after
+`source ~/.config/bsh/config.bsh`. A long one can be split: `source more.bsh` in it runs the file beside it.
 
 - If a command in it fails, `bsh` says where and goes on. A mistake in code ends the configuration, but not the shell.
   Ctrl-C skips the rest.

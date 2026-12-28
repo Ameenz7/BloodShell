@@ -83,6 +83,9 @@ shell that runs the steps has the variable already.
 `data/parts.blood`, without the shell. `runtime` only evaluates the operands and says where a mistake is. It looks into a variable in place, as
 copying a table for each `big[i]` would make a loop take quadratic time.
 
+**`source` runs a file with only the outermost variables** (`runtime/load.blood`). The frames of functions and blocks are set aside meanwhile. The shell notes
+which variables each file made, by its real path, and drops them when the file is loaded again.
+
 **The parser decides what works on tables**, in `frontend/tables.blood`. So `cat x | where a > 1` is refused before anything
 runs, and a pipeline without table commands takes the same path as before.
 

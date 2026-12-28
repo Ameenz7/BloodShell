@@ -2,8 +2,8 @@
 namespace runtime
 
 /// Parses and runs `src`, reporting errors as `name:line:column`. Unfinished source is an error, and
-/// source with any error does not start.
-pub fn run_source(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+/// source with any error does not start. If it is a file, `name` is its path.
+pub fn run_source(mut sh: Shell, name: str, src: [u8], is_file: bool = false) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     // Earlier source is still needed if it defined a function.
     let count = sh.sources.len()
     if count > 0 {
@@ -12,11 +12,19 @@ pub fn run_source(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.F
         if !used { sh.sources.truncate(count - 1) }
     }
     sh.source = sh.sources.len()
-    let code = frontend.Source.new(src, sh.aliases)
+    let flow = run_new_source(mut sh, name, if is_file { directory_of(name) } else { "" }, src, sh.aliases.clone(), sh.mode == .OwnGroup)
+    sh.stopped = .None
+    flow
+}
+
+/// Runs source that becomes the last of `sh.sources`, which `sh.source` says already.
+fn run_new_source(mut sh: Shell, name: str, move dir: str, src: [u8], aliases: Vec<frontend.Definition>, goes_on: bool) -> Flow
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let code = frontend.Source.new(src, aliases)
     let parsed = try code.parse()
-    sh.sources.push(Source { name: name.clone(), code })
+    sh.sources.push(Source { name: name.clone(), dir, code })
     match parsed {
-        .Ok(script) => run_script(mut sh, script),
+        .Ok(script) => run_script(mut sh, script, goes_on),
         .Err(e) => { complain("${sh.place(e.at())}: ${e.message()}"); sh.status = 2; .Broken }
     }
 }
@@ -30,14 +38,16 @@ pub fn is_unfinished(sh: Shell, src: [u8]) -> bool {
 /// its place, which nobody typed and so nobody knows.
 pub fn run_startup(mut sh: Shell, name: str, src: [u8]) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     sh.starting = true
-    let flow = run_source(mut sh, name, src)
+    let before = sh.outermost()
+    let flow = run_source(mut sh, name, src, true)
     sh.starting = false
+    sh.remember(known_as(name), before)
     flow
 }
 
-/// Runs a whole script. A failed command ends it, except at the prompt, where each statement of a
+/// Runs a whole script. A failed command ends it, unless it `goes_on`, as at the prompt, where each statement of a
 /// line stands for itself.
-fn run_script(mut sh: Shell, script: frontend.Script) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+fn run_script(mut sh: Shell, script: frontend.Script, goes_on: bool) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     // Functions can be used above the place where they are written.
     for st in script.statements {
         match st {
@@ -52,14 +62,14 @@ fn run_script(mut sh: Shell, script: frontend.Script) -> Flow needs { std.sys.Fs
     for i in 0..last {
         let flow = run_statement(mut sh, script.statements[i])
         if flow == .Stop {
-            if sh.mode == .OwnGroup {
+            if goes_on {
                 if sh.starting { sh.report_stop("failed") }
                 sh.stopped = .None
                 continue
             }
             if i + 1 < last { sh.report_stop() }
         }
-        if flow != .Continue { sh.stopped = .None; return flow }
+        if flow != .Continue { return flow }
     }
     .Continue
 }
@@ -244,7 +254,7 @@ fn capture(mut sh: Shell, script: frontend.Script, whole: bool) -> data.Value
             sh.become_copy(single)
             // Recursion through `$(...)` costs a process each time, so it ends sooner.
             sh.depth += 50
-            if run_script(mut sh, script) == .Broken { platform.write_to(broken, b"!") ?? () }
+            if run_script(mut sh, script, sh.mode == .OwnGroup) == .Broken { platform.write_to(broken, b"!") ?? () }
             platform.leave(sh.status)
         }
         (fd, broken, table)

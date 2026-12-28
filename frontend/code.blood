@@ -55,6 +55,17 @@ fn next_code(src: [u8], mut cur: Cursor, mut start: u64) -> CodeToken fails { Pa
             cur.pos += 1
             while is_digit(peek(src, cur.pos)) { cur.pos += 1 }
         }
+        if is_name_start(peek(src, cur.pos)) {
+            let end = name_end(src, cur.pos)
+            let (number, unit) = (name_text(src, i, cur.pos), name_text(src, cur.pos, end))
+            match data.size(number, unit) {
+                .Some(.Number { value }) => { cur.pos = end; return .Number { value } }
+                .Some(.Fraction { value }) => { cur.pos = end; return .Fraction { value: value.get() } }
+                .Some(_) => fail .Syntax { at: i, message: "this number is too large" },
+                .None => {}
+            }
+            if data.size(number, "${unit}b") is .Some(_) { fail .Syntax { at: i, message: "write `$number${unit}b` for steps of 1000, or `$number${unit}ib` for steps of 1024" } }
+        }
         if is_name_byte(peek(src, cur.pos)) { fail .Syntax { at: i, message: "a name cannot start with a digit; put text in quotes" } }
         if fraction {
             return match data.decimal(name_text(src, i, cur.pos)) {

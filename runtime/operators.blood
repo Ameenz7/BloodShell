@@ -22,6 +22,8 @@ fn apply(op: frontend.Operator, a: data.Value, b: data.Value) -> data.Value fail
     }
     match op {
         .Equal | .NotEqual => {
+            // `== ""` asks whether there is anything, as in a cell that is mostly a number.
+            if (is_nothing(a) && is_filled(b)) || (is_nothing(b) && is_filled(a)) { return .Bool { value: op == .NotEqual } }
             // Text from outside, such as an argument, is never silently unequal to a number.
             if a.kind() != b.kind() { fail ExpandError { message: "cannot compare ${a.kind()} with ${b.kind()}${hint(a, b)}" } }
             return .Bool { value: data.same(a, b) == (op == .Equal) }
@@ -80,6 +82,12 @@ fn whole(op: frontend.Operator, x: i64, y: i64) -> data.Value fails { ExpandErro
     let .Some(value) = out else { fail too_large(op) }
     .Number { value }
 }
+
+/// Whether it is text without characters.
+fn is_nothing(v: data.Value) -> bool { v is .Text { .. } && v.is_blank() }
+
+/// Whether it can stand in a cell, is not empty and is not text.
+fn is_filled(v: data.Value) -> bool { v is .Number { .. } | .Fraction { .. } | .Bool { .. } | .Json { .. } }
 
 fn too_large(op: frontend.Operator) -> ExpandError { ExpandError { message: "the result of `${op.symbol()}` is too large" } }
 

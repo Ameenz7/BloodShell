@@ -898,3 +898,47 @@ test "rows and cells" {
         for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
     }
 }
+
+@tag("integration")
+test "loading files" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/lib/deep")?
+        for f in [
+            // Each finds the next beside itself, wherever the shell is, also from a function that is used later.
+            ("main.bsh", "source lib/a.bsh; cd /; hello('me'); echo $$from_a; late(); late()"),
+            ("lib/a.bsh", "source deep/b.bsh\nlet from_a = 1\nfn hello(x) { helper(x) }\nfn late() { source deep/c.bsh; echo \"late $$c\" }"),
+            ("lib/deep/b.bsh", "source c.bsh; fn helper(x) { echo \"help $$x\" }"), ("lib/deep/c.bsh", "let c = 'see'"),
+            ("fail.bsh", "echo in\nfalse\necho never"), ("last.bsh", "echo in\nfalse"), ("broken.bsh", "echo a\nlet x = nope"), ("syntax.bsh", "echo a\nif {"),
+            ("exit.bsh", "exit 7"), ("self.bsh", "source self.bsh"), ("sets.bsh", "set v = 5; let mine = 2"), ("table.bsh", "ls lib | select name"),
+            ("new.bsh", "fn f() { echo new }"), ("inner.bsh", "echo $$inside"),
+        ] { std.sys.Fs.write("${dir.path()}/${f.0}", std.bytes.of_str(f.1))? }
+        let cases = [
+            ("sh -c 'cd / && exec \"$$0\" \"$$1/main.bsh\"' $$BSH_BIN $$PWD", "help me\n1\nlate see\nlate see\n0"),
+            ("source lib/a.bsh; source ./lib/../lib/a.bsh; source lib/deep/c.bsh; hello('x'); echo $$c $$from_a", "help x\nsee 1\n0"),
+            // Failures, which can be handled, and mistakes, which cannot.
+            ("source fail.bsh; echo after", "in\nbsh: fail.bsh:2:1: stopped, because this failed with status 1\n1"),
+            ("source last.bsh; echo after", "in\nbsh: last.bsh:2:1: stopped, because this failed with status 1\n1"),
+            ("source last.bsh || echo handled", "in\nhandled\n0"),
+            ("source nope.bsh || echo missing", "missing\nbsh: nope.bsh: No such file or directory\n0"),
+            ("source broken.bsh || echo no", "a\nbsh: broken.bsh:2:9: `nope` is not defined; text needs quotes\n2"),
+            ("source syntax.bsh || echo no", "bsh: syntax.bsh:2:4: expected a value\n2"),
+            ("source exit.bsh; echo no", "7"),
+            ("source || source a b || echo $$?", "1\nbsh: source: expected one file\nbsh: source: expected one file\n0"),
+            ("source sets.bsh | cat || echo no", "no\nbsh: source: cannot change the shell from inside a pipeline\n0"),
+            ("source table.bsh > x || echo no", "no\nbsh: source: its output cannot be redirected; use `$$(source FILE)`\n0"),
+            // It runs outside the function and the block.
+            ("let v = 1; fn g() { let v = 9; if true { source sets.bsh }; echo $$v $$mine }; g(); echo $$v $$mine", "9 2\n5 2\n0"),
+            ("fn g() { let inside = 1; source inner.bsh }; g()", "bsh: inner.bsh:1:6: `$$inside` is not defined\n2"),
+            ("let v = 1; let mine = 1; source sets.bsh", "bsh: sets.bsh:1:16: `mine` already exists; use `set` to change it\n2"),
+            // What it prints is text, and it is not the last command of the copy of the shell.
+            ("let x = $$(source table.bsh); echo $$x", "a.bsh\ndeep\n0"),
+            // A function that is running stays as it is, but not for the next call.
+            ("fn f() { source new.bsh; echo old }; f(); f(); f()", "old\nnew\nnew\n0"),
+        ]
+        for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
+        let endless = script_in(dir.path(), "source self.bsh; echo no")?
+        assert endless.contains("source: files load each other more than 50 deep") && endless.ends_with("\n1") && !endless.contains("no\n")
+    }
+}

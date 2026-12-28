@@ -32,12 +32,12 @@ fn Output.complain(mut io: Output, text: str) { io.err.push_str("bsh: $text\n") 
 
 /// Whether the command would change the shell, which it must not do from inside a pipeline.
 fn changes_shell(name: str, args: Vec<std.bytes.Bytes>) -> bool {
-    match name { "cd" => true, "exit" => true, "unset" => true, "unalias" => true, "fg" => true, "bg" => true, "wait" => true, "export" => args.len() > 1, _ => false }
+    match name { "cd" => true, "exit" => true, "unset" => true, "unalias" => true, "fg" => true, "bg" => true, "wait" => true, "source" => true, "export" => args.len() > 1, _ => false }
 }
 
 fn is_builtin(name: str) -> bool {
     match name {
-        "alias" | "bg" | "cd" | "echo" | "exit" | "export" | "fg" | "jobs" | "pwd" | "unalias" | "unset" | "wait" => true,
+        "alias" | "bg" | "cd" | "echo" | "exit" | "export" | "fg" | "jobs" | "pwd" | "source" | "unalias" | "unset" | "wait" => true,
         _ => false,
     }
 }

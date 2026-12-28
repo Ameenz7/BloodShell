@@ -8,7 +8,7 @@ pub struct Completion {
     pub names: Vec<str>
 }
 
-const BUILTINS: [str; 12] = ["alias", "bg", "cd", "echo", "exit", "export", "fg", "jobs", "pwd", "unalias", "unset", "wait"]
+const BUILTINS: [str; 13] = ["alias", "bg", "cd", "echo", "exit", "export", "fg", "jobs", "pwd", "source", "unalias", "unset", "wait"]
 
 /// Whether `name` would run if used as a command.
 pub fn is_command(sh: Shell, name: frontend.Word) -> bool needs { platform.Unix } {

@@ -198,10 +198,12 @@ fn run_call(mut sh: Shell, call: frontend.Call) -> Option<data.Value>
     for i in 0..args.len() { params.push(Variable { name: sh.functions[f].params[i].clone(), value: std.mem.replace(mut args[i], .Bool { value: false }) }) }
     sh.frames.push(Frame { blocks: [params] })
     let caller = sh.source
-    sh.source = sh.functions[f].source
+    let source = sh.functions[f].source
+    sh.source = source
     let body = sh.functions[f].spare.pop() ?? sh.functions[f].body.clone()
     let flow = run_block(mut sh, body)
-    sh.functions[f].spare.push(move body)
+    // Not if a `source` in it has replaced the function.
+    if sh.functions[f].source == source { sh.functions[f].spare.push(move body) }
     sh.source = caller
     sh.frames.truncate(sh.frames.len() - 1)
     let value = std.mem.replace(mut sh.returned, .None)

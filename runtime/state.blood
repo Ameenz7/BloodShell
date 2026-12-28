@@ -26,6 +26,10 @@ pub struct Shell {
     /// Whether the output is what `$(...)` stands for, and the file for a table that is its whole value, or 0.
     captured: bool = false
     table_file: i32 = 0
+    /// How many `source` commands are running.
+    loading: u64 = 0
+    /// The files that have been loaded, and the variables that each made.
+    loaded: Vec<Loaded> = []
     /// Whether the configuration is running.
     starting: bool = false
     /// How many blocks and expressions are being evaluated inside each other.
@@ -36,7 +40,10 @@ pub struct Shell {
     returned: Option<data.Value> = .None
 }
 
-struct Source { name: str, code: frontend.Source }
+/// `dir` is where `source` looks for files, ending in `/`; empty for the current directory.
+struct Source { name: str, dir: str, code: frontend.Source }
+
+struct Loaded { path: str, names: Vec<str> }
 
 struct Variable { name: str, value: data.Value }
 

@@ -175,6 +175,18 @@ test "what binds to what" {
     expect("let x = 1 < 2 < 3", "error 14: join comparisons with `and`")
 }
 
+test "sizes" {
+    expect("let x = [1kb, 1MB, 1.5gb, 2tb]", "let x = [1000, 1000000, 1500000000, 2000000000000]")
+    expect("let x = [1kib, 1MiB, 1.5GIB, 2tib]", "let x = [1024, 1048576, 1610612736, 2199023255552]")
+    expect("let x = [1.1kib, 0.5kib, 0mb, -1kb]", "let x = [1126.4, 512, 0, (-1000)]")
+    expect("ls | where size > 1mb | first 3", "[ls] | [where] (size > 1000000) | [first][3]")
+    expect("dd bs=1mb 1mb", "[dd][bs=1mb][1mb]")
+    expect("let x = 9000000tb", "let x = 9000000000000000000")
+    expect("let x = 10000000tb", "error 8: this number is too large")
+    expect("let x = 5m", "error 8: write `5mb` for steps of 1000, or `5mib` for steps of 1024")
+    expect("let x = 5mbx", "error 8: a name cannot start with a digit; put text in quotes")
+}
+
 test "mistakes in code" {
     let cases = [
         ("let = 1", "error 4: expected a variable's name"),

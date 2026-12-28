@@ -44,6 +44,11 @@ Text, numbers, `true` and `false`, tables, and lists such as `["a", "b"]`, whose
 Fractions are exact: `0.1 + 0.2` is `0.3`, and `1.50` keeps its zero. Between two whole numbers `/` drops the remainder, so `7 / 2` is `3`,
 but `7.0 / 2` is `3.5`. A result keeps up to 20 places; `printf "%.2f" $x` shows fewer.
 
+`1kb`, `1mb`, `1gb` and `1tb` are numbers in steps of 1000, and `1kib`, `1mib`, `1gib` and `1tib` in steps of 1024: `1.5kb` is `1500`.
+This is only in code, so `bs=1mb` in a command stays as it is.
+
+`x == ""` asks whether `x` is empty, and `x` may be a number or true or false too. Any other comparison of those with text is an error.
+
 Arguments and output are text. `number(args[0]) > 5` compares one as a number; without `number` it is an error.
 
 | Function | Gives |
@@ -102,6 +107,23 @@ echo "$bytes bytes"
 A function can be used above the place where it is written. To pipe what one prints, use `$(name(...))`.
 
 Aliases are only for the prompt, so that a script means the same for everyone. In a script, use a function.
+
+## Several files
+
+```sh
+source lib/names.bsh
+hello("Sam")
+```
+
+`source FILE` runs a file in this shell, so its functions and variables stay.
+
+- A path is relative to the file that says it, not to the current directory. At the prompt, and with `bsh -c`, it is the current directory.
+- The file runs outside every block and function, also if `source` stands in one. It sees only variables made there.
+- It is like a script: a failed command ends it, and then `source` has failed, so `source x.bsh || echo "without x"` works. A mistake
+  in its code ends the script that loads it too. `exit` leaves the shell. Aliases do not work in it.
+- Loading a file again first removes the variables that it made. So two files can both load a third, and a changed file can be loaded again
+  at the prompt. A function of the same name is replaced.
+- It cannot be part of a pipeline or be redirected; `$(source FILE)` gives what it prints.
 
 ## In the background
 
