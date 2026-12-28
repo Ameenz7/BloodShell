@@ -23,8 +23,9 @@ pub struct Shell {
     replace: bool = false
     /// The row that `where` is looking at, for messages; 0 for none.
     row: u64 = 0
-    /// Whether the output is what `$(...)` stands for.
+    /// Whether the output is what `$(...)` stands for, and the file for a table that is its whole value, or 0.
     captured: bool = false
+    table_file: i32 = 0
     /// Whether the configuration is running.
     starting: bool = false
     /// How many blocks and expressions are being evaluated inside each other.
@@ -101,6 +102,12 @@ fn Shell.find(sh: Shell, name: str) -> Option<(u64, u64, u64)> {
 fn Shell.value(sh: Shell, name: str) -> Option<data.Value> {
     if sh.find(name) is .Some((f, b, i)) { return .Some(sh.frames[f].blocks[b][i].value.clone()) }
     match sh.env.get_bytes(name) { .Some(bytes) => .Some(.Text { bytes }), .None => .None }
+}
+
+/// The size of the table that a variable holds, or none if it holds something else. Does not copy it.
+fn Shell.table_size(sh: Shell, name: str) -> Option<u64> {
+    let .Some((f, b, i)) = sh.find(name) else { return .None }
+    match sh.frames[f].blocks[b][i].value { .Table { table } => .Some(table.view().rows.len()), _ => .None }
 }
 
 /// Makes a variable. False if the script, or the function that is running, has one of that name.

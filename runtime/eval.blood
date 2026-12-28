@@ -37,7 +37,11 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
         .Number { value } => .Number { value },
         .Fraction { value } => .Fraction { value: std.Box.new(value.clone()) },
         .Bool { value } => .Bool { value },
-        .Text { word } | .Output { word } => {
+        .Output { word } => {
+            let .Output { script, .. } = word.parts[0] else { fail sh.mistake(word.at, "expected `$$(...)`") }
+            capture(mut sh, script, true) catch { Cut { flow } => fail Halt { flow: if flow == .Stop { sh.failed(word.at) } else { flow } } }
+        }
+        .Text { word } => {
             let outputs = capture_all(mut sh, word) catch { Cut { flow } => fail Halt { flow: if flow == .Stop { sh.failed(word.at) } else { flow } } }
             match try build(sh, word, false, outputs) {
                 .Ok(p) => .Text { bytes: p.text },
@@ -223,10 +227,12 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
     if name == "len" && named_list(sh, call.args[0]) is .Some((f, b, i)) {
         if sh.frames[f].blocks[b][i].value is .List { items } { return .Number { value: items.len().to_i64() } }
     }
+    if name == "len" && call.args[0] is .Name { name: of, .. } { if sh.table_size(of) is .Some(n) { return .Number { value: n.to_i64() } } }
     let first = present(eval(mut sh, call.args[0])?, name)
     if wanted == 1 {
         return match (name, first) {
             ("len", .List { items }) => .Number { value: items.len().to_i64() },
+            ("len", .Table { table }) => .Number { value: table.view().rows.len().to_i64() },
             ("len", .Text { bytes }) => .Number { value: std.text.grapheme_count(std.text.from_utf8_lossy(bytes.view_of())).to_i64() },
             ("lines", .Text { bytes }) => lines(bytes),
             ("number", .Empty) => .Empty,
@@ -262,8 +268,9 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
     }
 }
 
-/// To every function but `number`, an empty cell is empty text.
+/// To every function but `number`, an empty cell is empty text. A table of one column is its lines, but `len` counts its rows.
 fn present(v: data.Value, name: str) -> data.Value {
+    if v is .Table { .. } { return if name == "len" { v.clone() } else { v.as_text() } }
     if v is .Empty && name != "number" { .Text { bytes: std.bytes.Bytes.new() } } else { v.clone() }
 }
 
@@ -305,7 +312,7 @@ fn files(mut sh: Shell, call: frontend.Call) -> data.Value
                 }
             }
         }
-        other => match eval(mut sh, other)? {
+        other => match eval(mut sh, other)?.as_text() {
             .Text { bytes } => pattern.push(bytes.view_of(), true),
             v => fail sh.mistake(call.at, "`files` does not work on ${v.kind()}"),
         },

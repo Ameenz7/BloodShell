@@ -53,7 +53,7 @@ fn build(sh: Shell, w: frontend.Word, assigning: bool, outputs: Vec<std.bytes.By
                 } else {
                     let .Some(value) = sh.value(name) else { fail ExpandError { message: "`$$$name` is not defined" } }
                     let .Some(bytes) = value.to_bytes() else {
-                        fail ExpandError { message: "`$$$name` is a list; use it as a whole argument, without quotes, or take one item with `let`" }
+                        fail ExpandError { message: no_text(name, value) }
                     }
                     out.push(bytes.view_of(), false)
                 }
@@ -66,6 +66,15 @@ fn build(sh: Shell, w: frontend.Word, assigning: bool, outputs: Vec<std.bytes.By
         }
     }
     out
+}
+
+/// Why a variable cannot be text.
+fn no_text(name: str, v: data.Value) -> str {
+    let .Table { table } = v else {
+        return "`$$$name` is a list; use it as a whole argument, without quotes, or take one item with `let`"
+    }
+    if table.view().columns.len() < 2 { return "`$$$name` is a table with a line break in a value; use `$$$name | to json`" }
+    "`$$$name` is a table with ${table.view().columns.len()} columns (${data.joined(table.view().columns, ", ")}); use it as `$$$name | select COLUMN`, or with `to csv`, `to json` or `to text`"
 }
 
 /// The value of a word that is always one piece of text, such as `NAME=word`.

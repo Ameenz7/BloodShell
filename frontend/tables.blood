@@ -6,7 +6,7 @@ namespace frontend
 pub enum Role {
     /// An ordinary command, which reads and writes text.
     Text
-    /// Makes a table: `ls` and `ps`, which are ordinary programs unless a table is wanted next.
+    /// Makes a table: `ls` and `ps`, which are ordinary programs unless a table is wanted next, and `$name`.
     Source
     /// Reads text and makes a table: `from`.
     Read
@@ -30,14 +30,32 @@ pub fn plain_text(w: Word) -> str { std.text.from_utf8_lossy(plain(w) ?? []) }
 /// The name of a command, or nothing if it is not written plainly.
 pub fn plain_name(c: Command) -> str { plain_text(c.words[0]) }
 
+/// The name in a word that is only `$name`, without quotes, or nothing.
+pub fn variable(w: Word) -> str {
+    if w.parts.len() == 1 { if w.parts[0] is .Var { name, quoted: false } { if name != "?" { return name.clone() } } }
+    ""
+}
+
+/// The variable that a command consists of, as in `$big | where size > 5`, or nothing.
+pub fn stored_table(c: Command) -> str {
+    if c.words.len() == 1 && c.env.len() == 0 { variable(c.words[0]) } else { "" }
+}
+
 pub fn role(commands: Vec<Command>, i: u64) -> Role {
+    if i == 0 && !stored_table(commands[0]).is_empty() && wants_table(commands, 1) { return .Source }
     match plain_name(commands[i]) {
         "where" | "select" | "sort-by" | "first" if i > 0 => .Change,
         "to" if i > 0 => .Write,
-        "from" if i > 0 || wants_table(commands, i + 1) => .Read,
+        "from" if i > 0 || wants_table(commands, i + 1) || names_format(commands[i]) => .Read,
         "ls" | "ps" if wants_table(commands, i + 1) => .Source,
         _ => .Text,
     }
+}
+
+/// Whether it is `from csv` or `from json`, which can be nothing else even without a table command after it.
+fn names_format(c: Command) -> bool {
+    if c.words.len() != 2 { return false }
+    match plain_text(c.words[1]) { "csv" | "json" => true, _ => false }
 }
 
 /// Whether the command at `i` takes a table.

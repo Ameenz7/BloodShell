@@ -215,7 +215,8 @@ fn prepare_tables(mut sh: Shell, commands: Vec<frontend.Command>, i: u64, ends: 
     w.fds[1] = output
     let to: Destination = if ends < commands.len() {
         .Program { name: frontend.plain_name(commands[ends]) }
-    } else if output == 1 && !sh.captured { .Screen } else { .Text }
+    } else if output != 1 { .Text } else if sh.table_file > 0 { .Value { file: sh.table_file } }
+        else if sh.captured { .Text } else { .Screen }
     .Tables { steps, to }
 }
 
@@ -234,6 +235,8 @@ pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys
         if i > 0 { w.fds[0] = PREVIOUS }
         if i < last { w.fds[1] = NEXT }
         let ends = i + frontend.table_run(p.commands, i)
+        // A variable that is not followed by a table command could be the name of a program or a table to show.
+        if i == 0 && ends == 0 && sh.table_size(frontend.stored_table(p.commands[0])) is .Some(_) { ends = 1 }
         let stage = if ends > i { prepare_tables(mut sh, p.commands, i, ends, mut w, mut held) }
             else { prepare(mut sh, p.commands[i], last > 0, mut w, mut held) }
         i = std.num.max(ends, i + 1)

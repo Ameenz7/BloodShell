@@ -32,7 +32,7 @@ echo "Hello, $name"
 
 ## Values
 
-Text, numbers, `true` and `false`, and lists such as `["a", "b"]`, whose items are `list[0]`, `list[1]`...
+Text, numbers, `true` and `false`, tables, and lists such as `["a", "b"]`, whose items are `list[0]`, `list[1]`...
 
 | | |
 |---|---|
@@ -48,7 +48,7 @@ Arguments and output are text. `number(args[0]) > 5` compares one as a number; w
 
 | Function | Gives |
 |---|---|
-| `len(x)` | the number of items, or of characters |
+| `len(x)` | the number of items, of rows, or of characters |
 | `lines(text)` | a list of its lines |
 | `files("*.txt")` | the files that match, sorted; an empty list if none do |
 | `number(text)` | the number it says, such as `12`, `1.5` or `1e-7` |
@@ -85,7 +85,7 @@ for user in lines($(cut -d: -f1 /etc/passwd)) {
 }
 ```
 
-`$( )` is one piece of text without the line breaks at its end. It runs in a copy of the shell, so a `cd` or
+`$( )` is one piece of text without the line breaks at its end, or a [table](TABLES.md#tables-in-variables). It runs in a copy of the shell, so a `cd` or
 `set` inside changes nothing outside.
 
 ## Functions

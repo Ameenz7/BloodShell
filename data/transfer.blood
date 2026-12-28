@@ -1,0 +1,148 @@
+/// A table as bytes, for another copy of the shell and nobody else. Unlike JSON and CSV it loses nothing:
+/// not the kind of a value, a fraction's zeros, bytes that are not UTF-8, or what a row is about.
+namespace data
+
+const EMPTY: u8 = 0
+const FALSE: u8 = 1
+const TRUE: u8 = 2
+const NUMBER: u8 = 3
+const FRACTION: u8 = 4
+const TEXT: u8 = 5
+const JSON: u8 = 6
+const LIST: u8 = 7
+const TABLE: u8 = 8
+
+pub fn Table.encode(t: Table) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_table(mut out, t)
+    out
+}
+
+/// The table that `encode` wrote. Fails if the bytes end too soon or are something else.
+pub fn decode(src: [u8]) -> Table fails { Problem } {
+    let r = Transfer {}
+    let t = r.table(src)?
+    if r.at != src.len() { fail damaged() }
+    t
+}
+
+fn damaged() -> Problem { Problem { message: "a table arrived incomplete" } }
+
+/// Seven bits in each byte, the lowest first; the top bit says that more follow.
+fn put_count(mut out: std.bytes.Bytes, n: u64) {
+    let left = n
+    while left >= 128 {
+        out.push_byte((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    out.push_byte(left.to_u8())
+}
+
+fn put_bytes(mut out: std.bytes.Bytes, b: [u8]) {
+    put_count(mut out, b.len())
+    out.push_bytes(b)
+}
+
+fn put_table(mut out: std.bytes.Bytes, t: Table) {
+    out.push_byte(TABLE)
+    put_count(mut out, t.columns.len())
+    for c in t.columns { put_bytes(mut out, std.bytes.of_str(c)) }
+    put_count(mut out, t.rows.len())
+    for row in t.rows {
+        put_bytes(mut out, std.bytes.of_str(row.mark))
+        for v in row.cells { put_value(mut out, v) }
+    }
+}
+
+fn put_value(mut out: std.bytes.Bytes, v: Value) {
+    match v {
+        .Empty => out.push_byte(EMPTY),
+        .Bool { value } => out.push_byte(if value { TRUE } else { FALSE }),
+        .Number { value } => { out.push_byte(NUMBER); put_bytes(mut out, std.bytes.of_str("$value")) }
+        .Fraction { value } => { out.push_byte(FRACTION); put_bytes(mut out, std.bytes.of_str(value.view().to_text())) }
+        .Text { bytes } => { out.push_byte(TEXT); put_bytes(mut out, bytes.view_of()) }
+        .Json { text } => { out.push_byte(JSON); put_bytes(mut out, std.bytes.of_str(text)) }
+        .List { items } => {
+            out.push_byte(LIST)
+            put_count(mut out, items.len())
+            for i in items { put_value(mut out, i) }
+        }
+        .Table { table } => put_table(mut out, table.view()),
+    }
+}
+
+@derive(Copy)
+struct Transfer { at: u64 = 0 }
+
+fn Transfer.byte(mut r: Transfer, src: [u8]) -> u8 fails { Problem } {
+    if r.at >= src.len() { fail damaged() }
+    r.at += 1
+    src[r.at - 1]
+}
+
+fn Transfer.count(mut r: Transfer, src: [u8]) -> u64 fails { Problem } {
+    let out: u64 = 0
+    for i in 0u64..9 {
+        let b = r.byte(src)?
+        out |= (b & 127).to_u64() << (i * 7)
+        if b < 128 { return out }
+    }
+    fail damaged()
+}
+
+fn Transfer.bytes(mut r: Transfer, src: [u8]) -> std.bytes.Bytes fails { Problem } {
+    let n = r.count(src)?
+    if n > src.len() - r.at { fail damaged() }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(src[r.at..r.at + n])
+    r.at += n
+    out
+}
+
+fn Transfer.text(mut r: Transfer, src: [u8]) -> str fails { Problem } {
+    let b = r.bytes(src)?
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn Transfer.table(mut r: Transfer, src: [u8]) -> Table fails { Problem } {
+    if r.byte(src)? != TABLE { fail damaged() }
+    r.table_body(src)?
+}
+
+fn Transfer.table_body(mut r: Transfer, src: [u8]) -> Table fails { Problem } {
+    let columns: Vec<str> = []
+    for _ in 0..r.count(src)? { columns.push(r.text(src)?) }
+    let t = Table.new(columns)
+    for _ in 0..r.count(src)? {
+        let row = Row { cells: [], mark: r.text(src)? }
+        for _ in 0..t.columns.len() { row.cells.push(r.value(src)?) }
+        t.rows.push(row)
+    }
+    t
+}
+
+fn Transfer.value(mut r: Transfer, src: [u8]) -> Value fails { Problem } {
+    match r.byte(src)? {
+        EMPTY => .Empty,
+        FALSE => .Bool { value: false },
+        TRUE => .Bool { value: true },
+        NUMBER => {
+            let n: Option<i64> = try std.num.parse_i64(r.text(src)?)
+            let .Some(value) = n else { fail damaged() }
+            .Number { value }
+        }
+        FRACTION => {
+            let .Some(value) = decimal(r.text(src)?) else { fail damaged() }
+            .Fraction { value: std.Box.new(value) }
+        }
+        TEXT => .Text { bytes: r.bytes(src)? },
+        JSON => .Json { text: r.text(src)? },
+        LIST => {
+            let items: Vec<Value> = []
+            for _ in 0..r.count(src)? { items.push(r.value(src)?) }
+            .List { items }
+        }
+        TABLE => .Table { table: std.Box.new(r.table_body(src)?) },
+        _ => fail damaged(),
+    }
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tables in variables: `let big = $(ls | where size > 1000000)`, then `$big | first 5`. Functions can take and return them.
+- `to text`. `from csv` and `from json` work without a table command after them.
+- **Changed:** `len($(ls | select name))` counts rows; it counted characters.
 - File names in tables have the colours of `LS_COLORS`, as in `ls`. `examples/config.bsh` is a configuration to start from.
 - **Changed:** `TERM=dumb` or no `TERM` now also turns colours off.
 - Aliases for the prompt: `alias ll = ls -l`, also for pipelines; `alias` lists them and `unalias` removes one.

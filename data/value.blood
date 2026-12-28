@@ -10,6 +10,8 @@ pub enum Value {
     Fraction { value: std.Box<Decimal> }
     Bool { value: bool }
     List { items: Vec<Value> }
+    /// A whole table. Like any value it belongs to whoever has it, and a copy shares nothing with it.
+    Table { table: std.Box<Table> }
     /// A cell without a value, such as a field that one object of a JSON list lacks.
     Empty
     /// JSON that a table can carry but nothing can compute with: a list, an object, or a number with too many digits.
@@ -25,12 +27,13 @@ pub fn to_text(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.o
 /// What the value is, to go into a message.
 pub fn Value.kind(v: Value) -> str {
     match v {
-        .Text { .. } => "text", .Number { .. } | .Fraction { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list",
+        .Text { .. } => "text", .Number { .. } | .Fraction { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list", .Table { .. } => "a table",
         .Empty => "an empty cell", .Json { text } => if text.starts_with("[") || text.starts_with("{") { "a nested value" } else { "a number with too many digits" },
     }
 }
 
-/// The value as part of a command or of text. A list has no such form.
+/// The value as part of a command or of text. A list has no such form, and a table only if it has one column: a line for
+/// each value, as for a program, without the last line break.
 pub fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
     match v {
         .Text { bytes } => .Some(bytes.clone()),
@@ -38,9 +41,23 @@ pub fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
         .Fraction { value } => .Some(to_text(value.view().to_text())),
         .Bool { value } => .Some(to_text("$value")),
         .List { .. } => .None,
+        .Table { table } => {
+            if table.view().columns.len() > 1 { return .None }
+            let .Ok(out) = try table.view().lines() else { return .None }
+            let n = out.len()
+            while n > 0 && out.byte(n - 1) == '\n' { n -= 1 }
+            out.truncate(n)
+            .Some(out)
+        }
         .Empty => .Some(std.bytes.Bytes.new()),
         .Json { text } => .Some(to_text(text)),
     }
+}
+
+/// The same value, but a table that can be text is that text. For everything that works on text.
+pub fn Value.as_text(v: Value) -> Value {
+    if v is .Table { .. } { if v.to_bytes() is .Some(bytes) { return .Text { bytes } } }
+    v.clone()
 }
 
 /// Whether it is empty: a cell without a value, or text without characters.
@@ -56,10 +73,19 @@ pub fn same(a: Value, b: Value) -> bool {
             for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
             true
         }
+        (.Table { table: x }, .Table { table: y }) => same_table(x.view(), y.view()),
         (.Empty, .Empty) => true,
         (.Json { text: x }, .Json { text: y }) => x == y,
         _ => order_numbers(a, b) is .Some(.Equal),
     }
+}
+
+fn same_table(a: Table, b: Table) -> bool {
+    if a.columns != b.columns || a.rows.len() != b.rows.len() { return false }
+    for r in 0..a.rows.len() {
+        for c in 0..a.columns.len() { if !same(a.rows[r].cells[c], b.rows[r].cells[c]) { return false } }
+    }
+    true
 }
 
 /// Any number as one with a fraction.

@@ -58,8 +58,8 @@ the list in `runtime/jobs.blood`. Jobs are reported only before a prompt, never 
 keep the prompt from appearing, as that may be the only way to repair it. Scripts never run it.
 
 **Tables are values like any other.** A cell has the same type, `data.Value`, as a variable. `data` knows nothing of terminals, files,
-processes or pipelines; its layout gets a width and gives text. So a table can later become a kind of `Value`, and
-the steps in `runtime/tables.blood`, which take one table and give the next, can run without a pipeline.
+processes or pipelines; its layout gets a width and gives text. A table is itself a kind of
+`Value`, so variables, arguments, results of functions and copying needed nothing new.
 
 **Fractions are decimal, not binary.** Prices and measurements are written in decimal, and `0.1 + 0.2 == 0.3` should hold. Blood has no
 decimal type and no 128-bit integers, so `data/decimal.blood` keeps the digits in a `BigInt`. Whole numbers stay `i64`.
@@ -73,6 +73,11 @@ compares the two for all kinds but sockets and devices. `data` stays free of ter
 that `alias n='echo 2'` turns `n>file` into `echo 2>file`. The text of the aliases stands before the typed line in one buffer
 (`frontend.Source`), so an offset is enough to say where a mistake is, in either. While an alias is read it is not known itself, so
 none can go round in circles. It must happen before tables are checked, as in `procs | where cpu > 5`.
+
+**A table leaves a `$(...)` whole.** That runs in a copy of the shell, so the table has to cross to the other process. It does so in a file of its own,
+in a private form (`data/transfer.blood`) that keeps everything, and not through JSON, which has no bytes or `1.50`. What is printed still
+goes through the other file, so a program cannot be mistaken for a table. `$big | ...` is one more source beside `ls` and `from`. The copy of the
+shell that runs the steps has the variable already.
 
 **The parser decides what works on tables**, in `frontend/tables.blood`. So `cat x | where a > 1` is refused before anything
 runs, and a pipeline without table commands takes the same path as before.

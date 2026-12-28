@@ -1,0 +1,58 @@
+namespace data
+
+priv fn sample() -> Table {
+    let raw = std.bytes.Bytes.new()
+    for b in [0u8, 255, 10, 27] { raw.push_byte(b) }
+    let inner = Table { columns: ["x"], rows: [Row { cells: [.Empty] }] }
+    Table { columns: ["a", "é b"], rows: [
+        Row { cells: [.Number { value: -9223372036854775807 }, to_number("1.50") ?? .Empty], mark: "tw ow st di" },
+        Row { cells: [.Bool { value: true }, .Bool { value: false }] },
+        Row { cells: [.Text { bytes: raw }, .Text { bytes: to_text("5") }] },
+        Row { cells: [.Json { text: "[1, {\"b\": null}]" }, .Empty] },
+        Row { cells: [.List { items: [.Number { value: 1 }, .List { items: [] }] }, .Table { table: std.Box.new(inner) }] },
+        Row { cells: [to_number("12345678901234567890") ?? .Empty, .Text { bytes: to_text("x".repeat(300)) }] },
+    ] }
+}
+
+test "a table arrives as it was" {
+    for t in [sample(), Table.new([]), Table.new(["only", "names"])] {
+        let sent = t.encode()
+        let got = decode(sent.view_of())?
+        assert got.columns == t.columns && got.rows.len() == t.rows.len()
+        for r in 0..t.rows.len() {
+            assert got.rows[r].mark == t.rows[r].mark
+            for c in 0..t.columns.len() {
+                assert same(got.rows[r].cells[c], t.rows[r].cells[c]) && got.rows[r].cells[c].kind() == t.rows[r].cells[c].kind()
+            }
+        }
+        // The same bytes again: so nothing that `same` overlooks is different, such as the zero of 1.50.
+        assert got.encode().view_of() == sent.view_of()
+        // Any part of it is refused, and nothing traps.
+        for n in 0..sent.len() { assert (try decode(sent.view_of()[0..n])) is .Err(_) }
+    }
+}
+
+test "damaged tables never trap" (seed: u64) {
+    let x = seed * 7919 + 1
+    let good = sample().encode()
+    let accepted: u64 = 0
+    for _ in 0..300 {
+        let bad = std.bytes.Bytes.new()
+        x = (x * 1103515245 + 12345) % 2147483648
+        let at = (x >> 8) % good.len()
+        for i in 0..good.len() { bad.push_byte(if i == at { ((x >> 4) % 256).to_u8() } else { good.byte(i) }) }
+        // What it accepts is a table that can be sent again.
+        if (try decode(bad.view_of())) is .Ok(t) { assert decode(t.encode().view_of())?.rows.len() == t.rows.len(); accepted += 1 }
+    }
+    // Most of it is text, in which any byte can stand.
+    assert accepted > 0
+}
+
+test "a table as a value" {
+    let one: Value = .Table { table: std.Box.new(Table { columns: ["n"], rows: [Row { cells: [.Number { value: 1 }] }, Row { cells: [.Text { bytes: to_text("b") }] }] }) }
+    assert one.kind() == "a table" && !one.is_blank()
+    assert one.as_text() is .Text { .. } && std.text.from_utf8_lossy((one.to_bytes() ?? std.bytes.Bytes.new()).view_of()) == "1\nb"
+    let two: Value = .Table { table: std.Box.new(sample()) }
+    assert two.to_bytes() is .None && two.as_text() is .Table { .. }
+    assert same(one, one) && !same(one, two) && same(two, two)
+}

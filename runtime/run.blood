@@ -136,7 +136,7 @@ fn run_code(mut sh: Shell, st: frontend.Statement) -> Flow
             if extend(mut sh, name, value)? { return .Continue }
             let v = eval(mut sh, value)?
             if !sh.assign(name, v.clone()) {
-                let .Some(bytes) = v.to_bytes() else { fail sh.mistake(at, "the environment variable `$name` cannot hold a list") }
+                let .Some(bytes) = v.to_bytes() else { fail sh.mistake(at, "the environment variable `$name` cannot hold ${v.kind()}") }
                 if !sh.set(name, bytes.view_of()) { fail sh.mistake(at, "`$name` cannot hold that value") }
             }
         }
@@ -208,7 +208,7 @@ fn capture_all(mut sh: Shell, w: frontend.Word) -> Vec<std.bytes.Bytes>
     let out: Vec<std.bytes.Bytes> = []
     for p in w.parts {
         match p {
-            .Output { script, .. } => out.push(capture(mut sh, script)?),
+            .Output { script, .. } => if capture(mut sh, script, false)? is .Text { bytes } { out.push(bytes.clone()) },
             _ => {}
         }
     }
@@ -216,8 +216,9 @@ fn capture_all(mut sh: Shell, w: frontend.Word) -> Vec<std.bytes.Bytes>
 }
 
 /// Runs `script` in a copy of the shell, so that nothing it changes remains, and gives what it
-/// printed without the line breaks at the end.
-fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
+/// printed without the line breaks at the end. With `whole`, a script that is one pipeline and ends with a
+/// table gives that table.
+fn capture(mut sh: Shell, script: frontend.Script, whole: bool) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Cut } {
     let held = platform.Held.new()
     let job = platform.Job.new(sh.mode)
@@ -225,19 +226,24 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
         let fd = held.scratch()?
         // Says that a mistake in code ended the copy, which its status alone cannot.
         let broken = held.scratch()?
+        let table = held.scratch()?
         let fds = platform.inherited()
         fds[1] = fd
         if job.copy_shell(fds)? {
             sh.captured = true
             let single = false
-            if script.statements.len() == 1 && script.statements[0] is .Chain { first, rest, .. } { single = is_single(first, rest) }
+            sh.table_file = 0
+            if script.statements.len() == 1 && script.statements[0] is .Chain { first, rest, .. } {
+                single = is_single(first, rest)
+                if whole && rest.len() == 0 && first is .Pipeline { .. } { sh.table_file = table }
+            }
             sh.become_copy(single)
             // Recursion through `$(...)` costs a process each time, so it ends sooner.
             sh.depth += 50
             if run_script(mut sh, script) == .Broken { platform.write_to(broken, b"!") ?? () }
             platform.leave(sh.status)
         }
-        (fd, broken)
+        (fd, broken, table)
     }
     job.foreground()
     let others: Vec<platform.Change> = []
@@ -247,8 +253,10 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
     })
     sh.note(others)
     let broken = false
+    let table = std.bytes.Bytes.new()
     let text: Result<std.bytes.Bytes, std.sys.IoError> = match started {
         .Ok(fds) => {
+            if whole { table = platform.read_back(fds.2) ?? std.bytes.Bytes.new() }
             broken = (platform.read_back(fds.1) ?? std.bytes.Bytes.new()).len() > 0
             try platform.read_back(fds.0)
         }
@@ -269,8 +277,13 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
         if broken { fail Cut { flow: .Broken } }
         fail Cut { flow: if sh.mode == .OwnGroup && end == .Signal(2) { .Abandon } else { .Stop } }
     }
+    if table.len() > 0 {
+        return .Table { table: std.Box.new(data.decode(table.view_of()) catch {
+            data.Problem { message } => { complain(message); sh.status = 1; fail Cut { flow: .Stop } }
+        }) }
+    }
     let n = out.len()
     while n > 0 && out.byte(n - 1) == '\n' { n -= 1 }
     out.truncate(n)
-    out
+    .Text { bytes: out }
 }

@@ -15,6 +15,8 @@ pub fn is_command(sh: Shell, name: frontend.Word) -> bool needs { platform.Unix 
     // Quoted, it is the program of that name.
     let plain = frontend.plain_text(name)
     for a in sh.aliases { if a.name == plain { return true } }
+    // `from csv` belongs to the language, and a table in a variable is shown.
+    if plain == "from" || sh.table_size(frontend.variable(name)) is .Some(_) { return true }
     let .Ok(text) = try expand_quietly(sh, name) else { return false }
     if is_builtin(shown(text)) { return true }
     let path = sh.env.get_bytes("PATH") ?? std.bytes.Bytes.new()

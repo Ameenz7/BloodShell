@@ -67,6 +67,13 @@ ps | where user == "root" and cpu > 5
 cat people.json | from json | where age >= 18 | to csv > adults.csv
 ```
 
+A table can be kept in a variable, with its columns and the kinds of its values:
+
+```bsh
+let big = $(ls | where size > 1000000)
+$big | sort-by size desc | first 5
+```
+
 Without such a command after them, `ls` and `ps` are the usual programs. See [pipelines with tables](docs/TABLES.md).
 
 ## Configuration
@@ -157,7 +164,7 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 
 ## Known limits
 
-- No here-documents, no tables in variables, and what a function prints can be piped only through `$(...)`.
+- No here-documents, and what a function prints can be piped only through `$(...)`.
 - No way to load another file into the shell, no undo in the editor, and completion does not know the options of programs.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.

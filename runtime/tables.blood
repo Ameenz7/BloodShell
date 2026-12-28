@@ -6,6 +6,8 @@ namespace runtime
 enum Operation {
     List { paths: Vec<std.bytes.Bytes>, hidden: bool }
     Processes
+    /// The table in a variable.
+    Stored { name: str }
     From { format: Format }
     Where { condition: frontend.Expr }
     Select { columns: Vec<str> }
@@ -15,7 +17,7 @@ enum Operation {
 }
 
 @derive(Copy, Eq)
-enum Format { Csv, Json }
+enum Format { Csv, Json, Text }
 
 /// `errors` is the descriptor for its messages.
 struct TableStep { operation: Operation, errors: i32 }
@@ -26,6 +28,8 @@ enum Destination {
     Screen
     /// To a file or into `$(...)`.
     Text
+    /// To be the value of a `$(...)`, by way of this file.
+    Value { file: i32 }
     /// To a program.
     Program { name: str }
 }
@@ -79,7 +83,8 @@ fn table_operation(c: frontend.Command, args: Vec<std.bytes.Bytes>) -> Operation
             let format: Format = match if args.len() == 2 { shown(args[1]) } else { "" } {
                 "csv" => .Csv,
                 "json" => .Json,
-                _ => fail ExpandError { message: "$name: expected `csv` or `json`" },
+                "text" if name == "to" => .Text,
+                _ => fail ExpandError { message: if name == "to" { "to: expected `csv`, `json` or `text`" } else { "from: expected `csv` or `json`" } },
             }
             if name == "from" { .From { format } } else { .To { format } }
         }
@@ -92,14 +97,27 @@ fn table_operation(c: frontend.Command, args: Vec<std.bytes.Bytes>) -> Operation
 priv fn prepare_table_step(mut sh: Shell, c: frontend.Command, first: bool, last: bool, mut w: Wiring, mut held: platform.Held) -> Prepared
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     let (input, output) = (w.fds[0], w.fds[1])
-    let ready = open_command(mut sh, c, mut w, mut held)
+    let stored = if first { frontend.stored_table(c) } else { "" }
+    let named = c.clone()
+    // Its name stands for it, as the table itself is not an argument.
+    if !stored.is_empty() { named.words[0].parts = [.Text { bytes: std.bytes.of_str("$$$stored").clone(), quoted: true }] }
+    let ready = open_command(mut sh, named, mut w, mut held)
     let .Ready { args } = ready else { return ready }
+    if !stored.is_empty() && sh.table_size(stored) is .None {
+        let why = match sh.value(stored) {
+            .Some(.Text { .. }) => "`$$$stored` is text and not a table; `echo $$$stored | from json` or `from csv` can read one from it",
+            .Some(v) => "`$$$stored` is ${v.kind()} and not a table",
+            .None => "`$$$stored` is not defined",
+        }
+        let _ = sh.mistake(c.at, why)
+        return .Broken
+    }
     let checked = try {
         if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before a table command is not supported" } }
         if (!last && w.fds[1] != output) || (!first && w.fds[0] != input) {
             fail ExpandError { message: "${shown(args[0])}: only text can be redirected, and a table goes on to the next command here" }
         }
-        table_operation(c, args)?
+        if stored.is_empty() { table_operation(c, args)? } else { Operation.Stored { name: stored } }
     }
     match checked {
         .Ok(operation) => {
@@ -115,6 +133,8 @@ priv fn prepare_table_step(mut sh: Shell, c: frontend.Command, first: bool, last
 fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken: i32) -> u8
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     let errors: i32 = 2
+    // What a function in a condition prints is not the value.
+    sh.table_file = 0
     try {
         let status: u8 = 0
         let table = data.Table.new([])
@@ -127,6 +147,7 @@ fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken
                     table = found.table
                 }
                 .Processes => table = list_processes()?,
+                .Stored { name } => if sh.value(name) is .Some(.Table { table: held }) { table = held.get() },
                 .From { format } => {
                     let text = platform.read_all(0)?
                     table = if format == .Csv { data.from_csv(text)? } else { data.from_json(text)? }
@@ -137,11 +158,12 @@ fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken
                 .First { count } => table.first(count),
                 // Always the last step.
                 .To { format } => {
-                    platform.write_to(1, (if format == .Csv { table.to_csv() } else { table.to_json()? }).view_of())?
+                    platform.write_to(1, (match format { .Csv => table.to_csv(), .Json => table.to_json()?, .Text => readable_text(table)? }).view_of())?
                     return status
                 }
             }
         }
+        if to is .Value { file } { platform.write_to(file, table.encode().view_of())?; return status }
         let out = table_text(sh, table, to)?
         platform.write_to(1, out.view_of())?
         status
@@ -162,6 +184,11 @@ fn tell(fd: i32, text: str) needs { platform.Unix } { platform.write_to(fd, std.
 
 fn plainly(_row: data.Row, _column: u64, text: str) -> str { text.clone() }
 
+/// The table for people to read, complete and without colours. One column is only its values.
+fn readable_text(t: data.Table) -> std.bytes.Bytes fails { data.Problem } {
+    if t.columns.len() < 2 { t.lines()? } else { data.to_text(t.layout(.None, plainly)) }
+}
+
 /// A table as text, if no command has said what kind of text.
 fn table_text(sh: Shell, t: data.Table, to: Destination) -> std.bytes.Bytes
     needs { platform.Unix, std.sys.Stdio } fails { data.Problem } {
@@ -179,7 +206,7 @@ fn table_text(sh: Shell, t: data.Table, to: Destination) -> std.bytes.Bytes
                     else { style.paint(text, files.look(row.mark, shown(row.cells[c].to_bytes() ?? std.bytes.Bytes.new()))) }
                 }))
             }
-            if t.columns.len() > 1 { return data.to_text(t.layout(.None, plainly)) }
+            return readable_text(t)?
         }
         _ => {}
     }

@@ -11,7 +11,7 @@ At the start of a statement:
 3. Anything else is a command: `git status`. Quote a word to force this: `"if" x`.
 
 After a `|`, `where` reads code up to the next command, so `>` compares there. Everywhere else in a command `>`
-redirects. As the first command, `where` is an ordinary program (Windows has one).
+redirects. `$name` alone before a table command, as in `$big | first 5`, is the table in that variable. As the first command, `where` is an ordinary program (Windows has one).
 
 The other words for [tables](TABLES.md), `select sort-by first from to`, are ordinary commands to the parser. It only checks
 that text and tables do not meet. `ls` and `ps` give a table if a command that takes one follows.

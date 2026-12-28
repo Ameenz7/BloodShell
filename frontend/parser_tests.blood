@@ -143,13 +143,15 @@ test "commands for tables" {
     expect("if a { ls | where b }", "if a { [ls] | [where] b }")
     expect("let x = $$(ls | where a)", "let x = [\"$$([ls] | [where] a)\"]")
     expect("cat f | from json | to csv > g", "[cat][f] | [from][json] | [to][csv] 1>[g]")
+    expect("$$big | where a", "[$${big}] | [where] a")
+    expect("$$big | wc", "[$${big}] | [wc]")
     expect("from csv < f | where a", "[from][csv] 0<[f] | [where] a")
     // Anywhere else they are ordinary commands.
     expect("first 3; select | to; 'where' x", "error 18: `to` needs a table, but `select` gives text; put `from json` or `from csv` between them")
     expect("first 3; from me; ls | 'where' a", "[first][3]; [from][me]; [ls] | [\"where\"][a]")
     // Text and tables do not meet, which is known before anything runs.
     expect("rm x; cat f | where a > 1", "error 14: `where` needs a table, but `cat` gives text; put `from json` or `from csv` between them")
-    expect("$$x | first 1", "error 5: `first` needs a table, but the command before it gives text; put `from json` or `from csv` between them")
+    expect("from csv < f; from json | wc; 'from' csv", "[from][csv] 0<[f]; [from][json] | [wc]; [\"from\"][csv]")
     expect("ls | to csv | first 1", "error 14: `first` needs a table, but `to` gives text; put `from json` or `from csv` between them")
     expect("ls | where a | from json", "error 15: `from` reads text, but `where` gives a table already")
     expect("ls | where", "incomplete 10: expected a value")
@@ -174,6 +176,8 @@ test "mistakes in code" {
         ("let x = 1 2", "error 10: unexpected `2`"),
         ("let x = ${"1".repeat(100)}.5", "error 8: this number has too many digits"),
         ("let x = 1.5x", "error 8: a name cannot start with a digit; put text in quotes"),
+        ("$$big x | where a", "error 9: `where` needs a table, but the command before it gives text; put `from json` or `from csv` between them"),
+        ("\"$$big\" | first 1", "error 9: `first` needs a table, but the command before it gives text; put `from json` or `from csv` between them"),
         ("ls | where column(name)", "error 11: `column` takes the name of one column in quotes"),
         ("ls | where column(\"$$x\") > 1", "error 11: `column` takes the name of one column in quotes"),
         ("let x = 99999999999999999999", "error 8: this number is too large"),

@@ -705,7 +705,24 @@ priv fn use_example(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { st
     s.type_in("ls | cat\n")?
     s.expect("\x1b[?2004lfolder\r\nlink\r\n")?
     s.expect("~ $$ ")?
+    keep_table(mut s)?
     s.leave()?
+}
+
+/// A table in a variable is shown like any other, with its colours.
+priv fn keep_table(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.type_in("let t = $$(ls | where kind == 'dir')\n")?
+    s.expect("\x1b[?2004l")?
+    s.expect("~ $$ ")?
+    s.type_in("$$t | select name kind\n")?
+    s.expect("\x1b[?2004lname    kind\r\n\x1b[1;38;2;165;32;0mfolder\x1b[0m  dir\r\n")?
+    s.expect("~ $$ ")?
+    // Its name is a command that would run, and so green.
+    s.type_in("$$t")?
+    s.expect("\x1b[32m$$t")?
+    s.type_in("\n")?
+    s.expect("\x1b[?2004lname    kind  size  modified\r\n\x1b[1;38;2;165;32;0mfolder\x1b[0m  dir ")?
+    s.expect("~ $$ ")?
 }
 
 priv fn use_example_plainly(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
@@ -735,5 +752,78 @@ test "the example configuration" {
             let result = try { if plain { use_example_plainly(mut s)? } else { use_example(mut s)? } }
             let _ = finish(move s, result)
         }
+    }
+}
+
+@tag("integration")
+test "tables in variables" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/w/sub")?
+        for f in [("a b", "12345678901"), ("big", "1234567890".repeat(30)), ("empty", "")] {
+            std.sys.Fs.write("${dir.path()}/w/${f.0}", std.bytes.of_str(f.1))?
+        }
+        std.sys.Fs.write("${dir.path()}/p.json",
+            b"[{\"n\":\"Sam\",\"age\":17,\"ok\":true,\"p\":1.50,\"zip\":\"007\"},{\"n\":\"Ana\",\"age\":40,\"ok\":false,\"p\":2,\"zip\":\"9\"},{\"n\":\"Bo\",\"tags\":[1,{\"a\":null}]}]")?
+        std.sys.Fs.write("${dir.path()}/s.csv", b"item,total\npen,9\ncup,1\n")?
+        let get = "let t = $$(ls w | where kind == 'file' | select name size); "
+        let all = "let t = $$(cat p.json | from json); "
+        let cases = [
+            // Assignment and retrieval.
+            ("${get}$$t", "name   size\na b      11\nbig     300\nempty     0\n0"),
+            ("let big = $$(ls w | where size > 100 and kind == 'file'); $$big | select name", "big\n0"),
+            ("${get}echo ${"$"}{t} || echo no",
+                "bsh: -c:1:65: `$$t` is a table with 2 columns (name, size); use it as `$$t | select COLUMN`, or with `to csv`, `to json` or `to text`\n2"),
+            ("let t = $$(from csv < s.csv); $$t | where total > 5 | to csv; from json < p.json | select n | to csv", "item,total\npen,9\nn\nSam\nAna\nBo\n0"),
+            ("from csv < s.csv", "item  total\npen       9\ncup       1\n0"),
+            // Every kind of value is still what it was.
+            ("$all$$t | to json",
+                "[\n  {\"n\": \"Sam\", \"age\": 17, \"ok\": true, \"p\": 1.50, \"zip\": \"007\", \"tags\": null},\n  {\"n\": \"Ana\", \"age\": 40, \"ok\": false, \"p\": 2, \"zip\": \"9\", \"tags\": null},\n  {\"n\": \"Bo\", \"age\": null, \"ok\": null, \"p\": null, \"zip\": null, \"tags\": [1,{\"a\":null}]}\n]\n0"),
+            ("$all$$t | where age > 18 and not ok | select n", "Ana\n0"),
+            ("$all$$t | where p < 1.75 and zip == '007' | select n", "Sam\n0"),
+            ("$all$$t | where zip == 7", "bsh: -c:1:51: cannot compare text with a number; `number(...)` turns text into a number (in row 1)\n2"),
+            // Every operation, on what an earlier one gave.
+            ("${get}let u = $$($$t | sort-by size desc); let v = $$($$u | first 1); $$v | select size name", "size  name\n 300  big\n0"),
+            ("let min = 5; ${get}let u = $$($$t | where size > min); echo $${min}; echo \"rows: $$($$u | select name | wc -l)\"", "5\nrows: 2\n0"),
+            // Using one changes nothing, and neither does changing a copy.
+            ("${get}let u = t; set u = $$($$u | first 1); let n = len(t); let m = len(u); echo $$n $$m", "3 1\n0"),
+            ("${get}$$t | first 1 | to csv; $$t | first 1 | to csv; let n = len(t); echo $$n", "name,size\na b,11\nname,size\na b,11\n3\n0"),
+            ("${get}fn cut(x) { set x = $$($$x | first 1); return x }; let u = cut(t); let r = [len(t), len(u)]; echo $$r", "3 1\n0"),
+            // Reassignment, also to and from other kinds.
+            ("${get}set t = $$($$t | where size > 100); $$t | to csv; set t = 'text'; echo $$t; set t = $$(ls w/sub | first 1); let n = len(t); echo $$n",
+                "name,size\nbig,300\ntext\n0\n0"),
+            // Empty tables keep their columns.
+            ("let e = $$(ls w/sub); echo \"<$$e>\"; let t = $$(ls w/sub | select name size); let n = len(t); echo $$n; $$t; $$t | where size > 1 | to csv", "<>\n0\nname  size\n(no rows)\nname,size\n0"),
+            ("let t = $$(echo '[]' | from json); $$t | where a > 1 | to json; $$t", "[]\n0"),
+            // Into programs, files and words, by the rules for any table.
+            ("${get}$$t | select name | sort -r | head -1", "empty\n0"),
+            ("${get}$$t | wc -l || echo $$?", "0\n1\nbsh: `wc` reads text, but this is a table with 2 columns (name, size); keep one with `select`, or add `to csv` or `to json`\n0"),
+            ("${get}$$t | select size > out; cat out; $$t | to text > out; cat out", "11\n300\n0\nname   size\na b      11\nbig     300\nempty     0\n0"),
+            ("let s = $$(ls w | select name | to text); let j = $$(ls w | select name | first 1 | to json); echo \"$$s\" $$j", "a b\nbig\nempty\nsub [\n  {\"name\": \"a b\"}\n]\n0"),
+            // One column still is its lines wherever text is needed, as before.
+            ("let n = $$(ls w | select name); echo $$n; echo \"<$$n>\"; for x in lines(n) { echo -n \"($$x)\" }; echo",
+                "a b\nbig\nempty\nsub\n<a b\nbig\nempty\nsub>\n(a b)(big)(empty)(sub)\n0"),
+            ("let n = $$(ls w | where size == 0 | select name); if n == 'empty' and starts_with(n, 'em') and 'x' + n == 'xempty' and contains(n, 'pt') { echo same }", "same\n0"),
+            ("let n = $$(ls w/sub | select name); if n == '' { echo none }", "none\n0"),
+            ("if number($$(ls w | where name == 'big' | select size)) > 299 { echo more }; export N=$$(ls w | first 1 | select name); sh -c 'echo \"$$N\"'", "more\na b\n0"),
+            // Functions can give and take tables.
+            ("fn files_over(n) { return $$(ls w | where kind == 'file' and size > n) }; let t = files_over(5); $$t | select name; let k = len(files_over(100)); echo $$k", "a b\nbig\n1\n0"),
+            ("fn noisy(n) { ls w | select name; return n > 100 }; let t = $$(ls w | where kind == 'file' and noisy(size) | select name size); $$t | to csv", "name,size\nbig,300\n0"),
+            ("${get}let u = $$(ls w | where kind == 'file' | select name size); if t == u and not (t == $$($$u | first 1)) { echo equal }", "equal\n0"),
+            // Mistakes.
+            ("let t = 'x'; $$t | first 1 || echo no", "bsh: -c:1:14: `$$t` is text and not a table; `echo $$t | from json` or `from csv` can read one from it\n2"),
+            ("let t = [1]; $$t | first 1", "bsh: -c:1:14: `$$t` is a list and not a table\n2"),
+            ("$$nope | first 1", "bsh: -c:1:1: `$$nope` is not defined\n2"),
+            ("let t = $$(ls w | select nope); echo no", "bsh: there is no column `nope`; there are: name, kind, size, modified\nbsh: -c:1:9: stopped, because this failed with status 1\n1"),
+            ("${get}if t == 'x' { }", "bsh: -c:1:65: cannot compare a table with text\n2"),
+            ("${get}for r in t { }", "bsh: -c:1:64: `for` needs a list, not a table; `lines(...)` splits text\n2"),
+            ("ls w | to html", "bsh: to: expected `csv`, `json` or `text`\n2"),
+            // A variable that names a program does so as before, also in front of a pipe.
+            ("let c = 'echo'; $$c a; let d = 'true'; $$d | wc -l", "a\n0\n0"),
+            // Only a whole pipeline is a value; anything more is what it prints.
+            ("let t = $$(echo a; ls w | select name | first 1); echo \"$$t\"", "a\na b\n0"),
+        ]
+        for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
     }
 }

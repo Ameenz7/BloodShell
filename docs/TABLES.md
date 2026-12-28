@@ -30,6 +30,7 @@ from csv < sales.csv | sort-by total | to json > sales.json
 |---|---|
 | `ls [-a] [PATH...]` | `name kind size modified`. Kinds are `file dir link other`, sizes are in bytes |
 | `ps` | `pid name user cpu memory`, for all processes. `cpu` is a whole percentage since the start, as in `ps`; `memory` is in bytes |
+| `$name` | those of the table in that variable; see below |
 | `from json` | the keys of a list of objects, or of one object |
 | `from csv` | those named in the first line |
 
@@ -46,9 +47,31 @@ it; with several paths, such as `ls *.txt`, it lists those.
 | `sort-by COLUMN [asc\|desc]` | sorts; empty cells come last either way |
 | `first N` | keeps the first N rows |
 | `to json`, `to csv` | writes it as text, for a file or a program |
+| `to text` | writes aligned columns, complete and without colours; of a single column only the values |
 
-These words, and `from`, are special only after a `|`, or for `from` also before a table command. Quote one to run a program of
+These words, and `from`, are special only after a `|`, or for `from` also at the start, as in `from csv < f`. Quote one to run a program of
 that name: `ls | "first"`.
+
+## Tables in variables
+
+```bsh
+let big = $(ls | where size > 1000000)
+$big | sort-by size desc | select name size
+let names = $($big | select name)
+let count = len(big)
+$big | to json > big.json
+```
+
+- `$( )` gives a table if it is one pipeline that ends with a table. Nothing is turned into text on the way: numbers stay numbers, `1.50`
+  keeps its zero, and `007` stays text. With `to json`, `to csv` or `to text` at the end it gives text.
+- `$big` alone, or before a `|`, is the table. Inside code it is written without `$`, as every variable: `len(big)`, `return big`.
+- **A table never changes behind your back.** `where`, `sort-by` and the others make a new one, and so does `let copy = big`. To keep a result,
+  say so: `set big = $($big | first 5)`.
+- Functions can take and return tables: `fn large(n) { return $(ls | where size > n) }`, then `let t = large(5)` and `$t | first 3`.
+- `==` compares two tables with everything in them, and `len` counts rows.
+- **Where text is needed**, a table with one column is its lines, so `lines(names)`, `echo $names` and `if names == ""` work. One with more
+  columns is an error that says what to do.
+- `$(ls)` and `$(ps)` are the ordinary programs and so give text. For everything as a table write `$(ls | where true)`.
 
 ## Conditions
 
@@ -94,7 +117,7 @@ Giving text to a table command, as in `cat x | where a > 1`, is refused before a
 
 ## Limits
 
-- Tables cannot be kept in variables yet.
+- Single cells and rows cannot be taken out of a table yet, other than with `where`, `select` and `first`.
 - There are no units such as `1mb`.
 - A table is read completely before anything is shown, so it must have an end and fit in memory.
 - `ps` works only on Linux.
