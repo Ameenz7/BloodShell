@@ -31,8 +31,8 @@ test "sorting" {
     let mixed = people()
     mixed.rows[2][1] = text("30")
     std.test.assert_eq("mixed", sorted(mixed.clone(), "age", false), "`age` cannot be sorted: it has a number, and in row 3 text")
-    mixed.rows[2][1] = .Json { text: "1.5" }
-    std.test.assert_eq("json", sorted(mixed, "age", false), "`age` cannot be sorted: row 3 has a fraction or nested value")
+    mixed.rows[2][1] = .Json { text: "[1]" }
+    std.test.assert_eq("json", sorted(mixed, "age", false), "`age` cannot be sorted: row 3 has a nested value")
     assert sorted(Table.new(["a"]), "a", false) == ""
 }
 

@@ -35,6 +35,7 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     match e {
         .Number { value } => .Number { value },
+        .Fraction { value } => .Fraction { value: std.Box.new(value.clone()) },
         .Bool { value } => .Bool { value },
         .Text { word } | .Output { word } => {
             let outputs = capture_all(mut sh, word) catch { Cut { flow } => fail Halt { flow: if flow == .Stop { sh.failed(word.at) } else { flow } } }
@@ -46,6 +47,10 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
         .Name { name, at } => match sh.value(name) {
             .Some(v) => v,
             .None => fail sh.mistake(at, "`$name` is not defined; text needs quotes"),
+        },
+        .Column { name, at } => match sh.value(name) {
+            .Some(v) => v,
+            .None => fail sh.mistake(at, "there is no column `$name`"),
         },
         .List { items } => {
             let out: Vec<data.Value> = []
@@ -70,7 +75,7 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
                     }
                     items[value.to_u64()].clone()
                 }
-                (.List { .. }, i) => fail sh.mistake(at, "a position must be a number, not ${i.kind()}"),
+                (.List { .. }, i) => fail sh.mistake(at, "a position must be a whole number, not ${if i is .Fraction { .. } { "a fraction" } else { i.kind() }}"),
                 (v, _) => fail sh.mistake(at, "only a list has items, and this is ${v.kind()}"),
             }
         }
@@ -103,7 +108,7 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
 /// Whether evaluating `e` leaves every variable as it is. A `$(...)` runs in a copy of the shell.
 fn is_quiet(e: frontend.Expr) -> bool {
     match e {
-        .Number { .. } | .Bool { .. } | .Text { .. } | .Output { .. } | .Name { .. } => true,
+        .Number { .. } | .Fraction { .. } | .Bool { .. } | .Text { .. } | .Output { .. } | .Name { .. } | .Column { .. } => true,
         .List { items } => all_quiet(items),
         .Index { sides, .. } | .Binary { sides, .. } => all_quiet(sides),
         .Not { of, .. } | .Negative { of, .. } => all_quiet(of),
@@ -226,12 +231,12 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
             ("lines", .Text { bytes }) => lines(bytes),
             ("number", .Empty) => .Empty,
             ("number", .Number { value }) => .Number { value },
+            ("number", .Fraction { value }) => .Fraction { value: value.clone() },
             ("number", .Text { bytes }) => {
                 let shown = std.text.from_utf8_lossy(bytes.view_of())
-                let value: Option<i64> = try std.num.parse_i64(shown.trim())
-                match value {
-                    .Some(value) => .Number { value },
-                    .None => fail sh.mistake(call.at, "`$shown` is not a whole number"),
+                match data.to_number(shown.trim()) {
+                    .Some(value) => value,
+                    .None => fail sh.mistake(call.at, "`$shown` is not a number"),
                 }
             }
             (_, v) => fail sh.mistake(call.at, "`$name` does not work on ${v.kind()}"),

@@ -14,6 +14,8 @@ struct Parser {
     before_block: bool = false
     in_loop: bool = false
     in_function: bool = false
+    /// Whether this is the condition of a `where`.
+    in_where: bool = false
 }
 
 /// Parses a whole script.

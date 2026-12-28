@@ -3,6 +3,8 @@ namespace runtime
 
 /// Applies any operator but `and` and `or`. Fails with a message.
 fn apply(op: frontend.Operator, a: data.Value, b: data.Value) -> data.Value fails { ExpandError } {
+    // First, as nearly all are of this kind.
+    if a is .Number { value: x } && b is .Number { value: y } { return whole(op, x, y)? }
     if a is .Empty || b is .Empty {
         // An empty cell equals only empty text, and is neither less nor more than anything.
         let both = a.is_blank() && b.is_blank()
@@ -39,14 +41,27 @@ fn apply(op: frontend.Operator, a: data.Value, b: data.Value) -> data.Value fail
         // "10" comes before "9", which is never what is meant.
         if is_number(x) && is_number(y) { fail ExpandError { message: "both sides are text; compare numbers with `number(...)`" } }
         let order = x.view_of().cmp(y.view_of())
-        return .Bool { value: match op { .Less => order == .Less, .LessEqual => order != .Greater, .More => order == .Greater, _ => order != .Less } }
+        return .Bool { value: in_order(op, order) }
     }
-    let (x, y) = match (a, b) {
-        (.Number { value: x }, .Number { value: y }) => (x, y),
-        _ => fail ExpandError { message: "`${op.symbol()}` needs two numbers, not ${a.kind()} and ${b.kind()}${hint(a, b)}" },
+    let what = "`${op.symbol()}`"
+    if ordering {
+        let .Some(order) = data.order_numbers(a, b) else { fail not_numbers(what, a, b) }
+        return .Bool { value: in_order(op, order) }
     }
+    let .Some(x) = a.as_decimal() else { fail not_numbers(what, a, b) }
+    let .Some(y) = b.as_decimal() else { fail not_numbers(what, a, b) }
+    if y.is_zero() && (op == .Divide || op == .Remainder) { fail ExpandError { message: "division by zero" } }
+    let out = match op { .Add => x.plus(y), .Subtract => x.minus(y), .Multiply => x.times(y), .Divide => x.over(y), _ => x.remainder(y) }
+    let .Some(value) = out else { fail too_large(op) }
+    .Fraction { value: std.Box.new(value) }
+}
+
+/// The same for two whole numbers, whose result is whole too.
+fn whole(op: frontend.Operator, x: i64, y: i64) -> data.Value fails { ExpandError } {
     if y == 0 && (op == .Divide || op == .Remainder) { fail ExpandError { message: "division by zero" } }
     let out: Option<i64> = match op {
+        .Equal => return .Bool { value: x == y },
+        .NotEqual => return .Bool { value: x != y },
         .Less => return .Bool { value: x < y },
         .LessEqual => return .Bool { value: x <= y },
         .More => return .Bool { value: x > y },
@@ -57,17 +72,27 @@ fn apply(op: frontend.Operator, a: data.Value, b: data.Value) -> data.Value fail
         .Divide => { let r: Option<i64> = try x.checked_div(y); r }
         _ => { let r: Option<i64> = try x.checked_rem(y); r }
     }
-    let .Some(value) = out else { fail ExpandError { message: "the result of `${op.symbol()}` is too large" } }
+    let .Some(value) = out else { fail too_large(op) }
     .Number { value }
 }
 
+fn too_large(op: frontend.Operator) -> ExpandError { ExpandError { message: "the result of `${op.symbol()}` is too large" } }
+
+/// Whether the comparison `op` is true of things in this order.
+fn in_order(op: frontend.Operator, order: std.Ordering) -> bool {
+    match op { .Less => order == .Less, .LessEqual => order != .Greater, .More => order == .Greater, _ => order != .Less }
+}
+
+fn not_numbers(what: str, a: data.Value, b: data.Value) -> ExpandError {
+    ExpandError { message: "$what needs two numbers, not ${a.kind()} and ${b.kind()}${hint(a, b)}" }
+}
+
 fn hint(a: data.Value, b: data.Value) -> str {
-    if (a is .Text { .. } && b is .Number { .. }) || (a is .Number { .. } && b is .Text { .. }) {
+    if (a is .Text { .. } && b.as_decimal() is .Some(_)) || (a.as_decimal() is .Some(_) && b is .Text { .. }) {
         "; `number(...)` turns text into a number"
     } else { "" }
 }
 
 fn is_number(text: std.bytes.Bytes) -> bool {
-    let value: Option<i64> = try std.num.parse_i64(shown(text).trim())
-    value is .Some(_)
+    data.to_number(shown(text).trim()) is .Some(_)
 }

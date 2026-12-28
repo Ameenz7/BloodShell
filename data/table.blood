@@ -79,10 +79,9 @@ fn rank(v: Value) -> u64 { if v is .Empty { 1 } else { 0 } }
 /// The order of two values of the same kind.
 fn compare(a: Value, b: Value) -> std.Ordering {
     match (a, b) {
-        (.Number { value: x }, .Number { value: y }) => x.cmp(y),
         (.Text { bytes: x }, .Text { bytes: y }) => x.view_of().cmp(y.view_of()),
         (.Bool { value: x }, .Bool { value: y }) => (if x { 1u64 } else { 0u64 }).cmp(if y { 1u64 } else { 0u64 }),
-        _ => .Equal,
+        _ => order_numbers(a, b) ?? .Equal,
     }
 }
 

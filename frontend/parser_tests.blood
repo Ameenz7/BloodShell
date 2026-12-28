@@ -137,6 +137,8 @@ test "commands for tables" {
     expect("ls | where size > 5 and kind == 'file' | first 3", "[ls] | [where] ((size > 5) and (kind == [\"file\"])) | [first][3]")
     expect("ls | where a # note\n| select b; c", "[ls] | [where] a | [select][b]; [c]")
     expect("ls | where a &\nb", "[ls] | [where] a &; [b]")
+    expect("ls | where column('unit price') > 1.50 and f(column(\"b\"))", "[ls] | [where] ((column(unit price) > 1.50) and f(column(b)))")
+    expect("let x = column('a')", "let x = column([\"a\"])")
     expect("if try ls | where a > 1 { b }", "if (try [ls] | [where] (a > 1)) { [b] }")
     expect("if a { ls | where b }", "if a { [ls] | [where] b }")
     expect("let x = $$(ls | where a)", "let x = [\"$$([ls] | [where] a)\"]")
@@ -170,7 +172,10 @@ test "mistakes in code" {
         ("let x", "incomplete 5: expected `=`"),
         ("let x = ", "incomplete 8: expected a value"),
         ("let x = 1 2", "error 10: unexpected `2`"),
-        ("let x = 1.5", "error 8: only whole numbers are supported"),
+        ("let x = ${"1".repeat(100)}.5", "error 8: this number has too many digits"),
+        ("let x = 1.5x", "error 8: a name cannot start with a digit; put text in quotes"),
+        ("ls | where column(name)", "error 11: `column` takes the name of one column in quotes"),
+        ("ls | where column(\"$$x\") > 1", "error 11: `column` takes the name of one column in quotes"),
         ("let x = 99999999999999999999", "error 8: this number is too large"),
         ("if a = 1 { b }", "error 5: use `==` to compare"),
         ("if a", "incomplete 4: expected `{`"),

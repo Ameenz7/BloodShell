@@ -208,7 +208,11 @@ fn keep_rows(mut sh: Shell, mut t: data.Table, condition: frontend.Expr)
 /// Adds the columns that `e` uses to `out`. A name that is neither a column nor a variable is a mistake.
 fn find_columns(mut sh: Shell, t: data.Table, e: frontend.Expr, mut out: Vec<u64>) needs { std.sys.Stdio } fails { Halt } {
     match e {
-        .Number { .. } | .Bool { .. } => {}
+        .Number { .. } | .Fraction { .. } | .Bool { .. } => {}
+        .Column { name, at } => match t.column(name) {
+            .Some(c) => if !out.contains(c) { out.push(c) },
+            .None => fail sh.mistake(at, "there is no column `$name`; there are: ${data.joined(t.columns, ", ")}"),
+        },
         .Name { name, at } => match t.column(name) {
             .Some(c) => if !out.contains(c) { out.push(c) },
             .None => if sh.value(name) is .None {
@@ -239,7 +243,7 @@ fn use_all(t: data.Table, mut out: Vec<u64>) {
 
 fn condition_at(e: frontend.Expr) -> u64 {
     match e {
-        .Name { at, .. } | .Index { at, .. } | .Not { at, .. } | .Negative { at, .. } | .Binary { at, .. } => at,
+        .Name { at, .. } | .Column { at, .. } | .Index { at, .. } | .Not { at, .. } | .Negative { at, .. } | .Binary { at, .. } => at,
         .Text { word } | .Output { word } => word.at,
         .Call { call } => call.at,
         _ => 0,

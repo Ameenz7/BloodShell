@@ -32,14 +32,17 @@ echo "Hello, $name"
 
 ## Values
 
-Text, whole numbers, `true` and `false`, and lists such as `["a", "b"]`, whose items are `list[0]`, `list[1]`...
+Text, numbers, `true` and `false`, and lists such as `["a", "b"]`, whose items are `list[0]`, `list[1]`...
 
 | | |
 |---|---|
-| `+ - * / %` | numbers; `/` drops the remainder. `+` also joins two texts or two lists |
+| `+ - * / %` | numbers. `+` also joins two texts or two lists |
 | `== !=` | two values of the same kind |
 | `< <= > >=` | two numbers, or two texts by their bytes; not two texts that are both numbers |
 | `and or not` | true and false; the right side is evaluated only if needed |
+
+Fractions are exact: `0.1 + 0.2` is `0.3`, and `1.50` keeps its zero. Between two whole numbers `/` drops the remainder, so `7 / 2` is `3`,
+but `7.0 / 2` is `3.5`. A result keeps up to 20 places; `printf "%.2f" $x` shows fewer.
 
 Arguments and output are text. `number(args[0]) > 5` compares one as a number; without `number` it is an error.
 
@@ -48,7 +51,7 @@ Arguments and output are text. `number(args[0]) > 5` compares one as a number; w
 | `len(x)` | the number of items, or of characters |
 | `lines(text)` | a list of its lines |
 | `files("*.txt")` | the files that match, sorted; an empty list if none do |
-| `number(text)` | the number it says |
+| `number(text)` | the number it says, such as `12`, `1.5` or `1e-7` |
 | `contains(x, y)`, `starts_with(x, y)`, `ends_with(x, y)` | true or false; `contains` also looks in a list |
 
 In a command `$list` alone is one argument for each item. Inside other text a list is an error.

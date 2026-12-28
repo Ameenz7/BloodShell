@@ -71,9 +71,11 @@ const SIGTTIN: i32 = 21
 const SIGTTOU: i32 = 22
 const SIGWINCH: i32 = 28
 
-/// Signals that an interactive shell must survive. SIGINT and SIGTSTP are not ignored but blocked,
-/// so that `Job.foreground` can pass on one that came while the job was being started.
-const IGNORED: [i32; 5] = [SIGQUIT, SIGPIPE, SIGTERM, SIGTTIN, SIGTTOU]
+/// Signals that an interactive shell must survive. It blocks them and does not ignore them. A new process
+/// starts with the choices of the shell, and one that ignores a signal loses it for good, as in
+/// `sleep 9 & kill %1`; a blocked one acts as soon as the process is set up. `Job.foreground` also
+/// passes on a SIGINT or SIGTSTP that came while the job was being started.
+const BLOCKED: [i32; 8] = [SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH]
 
 /// Whether a program run in the foreground is given the terminal and its own process group, so
 /// that Ctrl-C reaches it and not the shell.
@@ -111,8 +113,7 @@ pub fn take_terminal() -> Terminal needs { Unix } fails { std.sys.IoError } {
             let _ = Unix.kill(0, SIGTTIN)
             owner = Unix.tcgetpgrp(0)?
         }
-        for sig in IGNORED { let _ = Unix.signal(sig, std.sys.SIG_IGN) }
-        let _ = Unix.sigprocmask(std.sys.SIG_BLOCK, signal_set([SIGINT, SIGTSTP, SIGWINCH]), .None)
+        let _ = Unix.sigprocmask(std.sys.SIG_BLOCK, signal_set(BLOCKED), .None)
         // A session leader leads its own group already, and is refused.
         let _ = Unix.setpgid(0, 0) catch { std.os.Errno { code } if code == std.os.EPERM => 0, _ => ? }
         let _ = Unix.tcsetpgrp(0, Unix.getpgrp())?

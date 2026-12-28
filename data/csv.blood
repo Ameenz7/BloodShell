@@ -1,7 +1,7 @@
 /// Tables from and to CSV, as in RFC 4180: fields may be in double quotes, and `""` in them is a quote.
 namespace data
 
-/// Reads CSV whose first line names the columns. A column whose values are all whole numbers, or all `true` and
+/// Reads CSV whose first line names the columns. A column whose values are all numbers, or all `true` and
 /// `false`, gets values of that kind; an empty field is an empty cell in any column.
 pub fn from_csv(src: [u8]) -> Table fails { Problem } {
     let r = CsvReader { at: 0, line: 1 }
@@ -96,7 +96,7 @@ fn typed(v: Value) -> Value {
     let .Text { bytes } = v else { return v.clone() }
     let text = std.text.from_utf8_lossy(bytes.view_of())
     if text == "true" || text == "false" { return .Bool { value: text == "true" } }
-    match whole_number(text) { .Some(value) => .Number { value }, .None => v.clone() }
+    plain_number(text) ?? v.clone()
 }
 
 pub fn Table.to_csv(t: Table) -> std.bytes.Bytes {

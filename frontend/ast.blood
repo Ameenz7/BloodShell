@@ -33,10 +33,13 @@ pub enum Operator { Or, And, Equal, NotEqual, Less, LessEqual, More, MoreEqual, 
 /// Code. Operands are in lists because a type cannot directly contain itself.
 pub enum Expr {
     Number { value: i64 }
+    Fraction { value: data.Decimal }
     Bool { value: bool }
     /// Quoted text, which may contain `$name` and `$(...)`.
     Text { word: Word }
     Name { name: str, at: u64 }
+    /// `column("...")` after `where`, for a column whose name is not a plain word.
+    Column { name: str, at: u64 }
     List { items: Vec<Expr> }
     /// `$(...)`, as a word of that one part.
     Output { word: Word }

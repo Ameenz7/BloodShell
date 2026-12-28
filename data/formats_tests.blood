@@ -10,7 +10,7 @@ priv fn describe(t: Table) -> str {
         for i in 0..row.len() {
             if i > 0 { out.push(",") }
             let text = plain(row[i])
-            out.push(match row[i] { .Number { .. } => "n$text", .Bool { .. } => "b$text", .Text { .. } => "'$text'", .Empty => "-", _ => "j$text" })
+            out.push(match row[i] { .Number { .. } => "n$text", .Fraction { .. } => "f$text", .Bool { .. } => "b$text", .Text { .. } => "'$text'", .Empty => "-", _ => "j$text" })
         }
     }
     out
@@ -28,7 +28,8 @@ test "reading CSV" {
         ("\u{feff}a\n1", "a|n1"),
         // Only a column in which every value agrees is of a kind. Empty cells do not count.
         ("a,b,c,d\n1,1,true,\nx,,false,\n", "a,b,c,d|'1',n1,btrue,-|'x',-,bfalse,-"),
-        ("zip,big,part\n007,99999999999999999999,1.5\n", "zip,big,part|'007','99999999999999999999','1.5'"),
+        ("zip,big,part\n007,99999999999999999999,1.5\n", "zip,big,part|'007',f99999999999999999999,f1.5"),
+        ("a,b,c,d\n5,-0.0,1.50,1e5\n9.99,-1.0,2.25,7\n", "a,b,c,d|n5,f0.0,f1.50,'1e5'|f9.99,f-1.0,f2.25,'7'"),
         ("a\ntrue\n1\n", "a|'true'|'1'"),
         ("a,\"b \"\"c\"\", d\"\n\"x\ny\",\" z\"\n", "a,b \"c\", d|'x\ny',' z'"),
         ("a,b", "a,b"),
@@ -48,7 +49,8 @@ test "reading JSON" {
         ("[{\"a\": 1, \"b\": \"x\"}, {\"b\": \"y\", \"a\": -2}]", "a,b|n1,'x'|n-2,'y'"),
         // Values of different kinds stay as they are, and what some objects lack is empty.
         ("[{\"a\": 1}, {\"a\": \"1\", \"b\": true}, {\"c\": null}]", "a,b,c|n1,-,-|'1',btrue,-|-,-,-"),
-        ("[{\"a\": 1.50, \"b\": [1, {\"c\": 2}], \"d\": 12345678901234567890}]", "a,b,d|j1.50,j[1,{\"c\":2}],j12345678901234567890"),
+        ("[{\"a\": 1.50, \"b\": [1, {\"c\": 2}], \"d\": 12345678901234567890}]", "a,b,d|f1.50,j[1,{\"c\":2}],f12345678901234567890"),
+        ("[{\"a\": 1e-7, \"b\": 1e999}]", "a,b|f0.0000001,j1e999"),
         ("{\"a\": \"\\u00e9\\n\"}", "a|'é\n'"),
         ("[]", ""),
         ("[{}]", "|"),

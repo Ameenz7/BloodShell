@@ -20,6 +20,7 @@ ps | where user == "root" and memory > 100000000 | sort-by memory desc | first 5
 ls | where kind == "dir"
 ls /usr | sort-by modified desc | first 10
 cat people.json | from json | where age >= 18 | select name email
+cat items.csv | from csv | where column("unit price") > 9.99 | sort-by "unit price" desc
 from csv < sales.csv | sort-by total | to json > sales.json
 ```
 
@@ -56,6 +57,8 @@ that name: `ls | "first"`.
 
 - A name is a column, or else a variable. One that is neither is a mistake, and so is comparing text with a number. The message
   says in which row. As everywhere, `try` and `||` do not hide mistakes in code.
+- `column("unit price")` is a column whose name is not a plain word, or is also a word of the language such as `if`. In `select` and
+  `sort-by`, quote such a name.
 - Text is ordered byte by byte, so `modified > "2025-03"` works. Two texts that are both numbers are refused, as `"10"` would
   come before `"9"`; use `number(...)`.
 - The condition ends at a `|`, a `;`, the end of the line, or the `{` of a block. So a redirect needs another command first:
@@ -63,11 +66,11 @@ that name: `ls | "first"`.
 
 ## Values
 
-A cell is text, a whole number, true or false, or empty.
+A cell is text, a number, true or false, or empty. Fractions are exact; see [values](SCRIPTING.md#values).
 
-- **JSON** says what each value is, and one column can hold several kinds. `null` and missing keys are empty cells. Fractions, lists and
+- **JSON** says what each value is, and one column can hold several kinds. `null` and missing keys are empty cells. Lists and
   objects are kept and written back unchanged, but cannot be compared.
-- **CSV** does not, so a column is numbers only if all its values are, and `007` stays text. The same goes for `true` and `false`.
+- **CSV** does not, so a column is numbers only if all its values are, written the usual way: `9.99` is one, but `007`, `.5` and `1e5` stay text, as they may be codes. Numbers are written back as they were. The same goes for `true` and `false`.
 - **An empty cell** equals `""` and nothing else, and is neither less nor more than anything. So `where age > 18` leaves out rows
   without an age, and `where email != ""` keeps those with an email.
 - If one column has both `40` and `"40"`, write `where number(age) > 18`. `sort-by` refuses such a column.
@@ -92,7 +95,6 @@ Giving text to a table command, as in `cat x | where a > 1`, is refused before a
 ## Limits
 
 - Tables cannot be kept in variables yet.
-- There are no fractions and no units such as `1mb`.
-- A column whose name is not a plain word, such as `unit price`, works in `select` and `sort-by` but not in `where`.
+- There are no units such as `1mb`.
 - A table is read completely before anything is shown, so it must have an end and fit in memory.
 - `ps` works only on Linux.

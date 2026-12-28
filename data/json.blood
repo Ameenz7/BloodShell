@@ -50,10 +50,7 @@ fn cell(v: std.json.Value) -> Value {
         .Null => .Empty,
         .Bool { value } => .Bool { value },
         .Str { value } => .Text { bytes: to_text(value) },
-        .Number { value } => match whole_number(value.text) {
-            .Some(n) => .Number { value: n },
-            .None => .Json { text: value.text.clone() },
-        },
+        .Number { value } => to_number(value.text) ?? .Json { text: value.text.clone() },
         _ => .Json { text: v.encode() },
     }
 }

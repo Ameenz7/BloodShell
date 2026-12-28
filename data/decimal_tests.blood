@@ -1,0 +1,56 @@
+namespace data
+
+priv fn show(d: Option<Decimal>) -> str { match d { .Some(value) => value.to_text(), .None => "none" } }
+
+priv fn sure(d: Option<Decimal>) -> Decimal { d.clone() ?? Decimal { digits: std.bigint.BigInt.from_i64(987654321), places: 0 } }
+
+priv fn read_it(text: str) -> Decimal { sure(decimal(text)) }
+
+test "reading and writing fractions" {
+    let cases = [
+        ("1.50", "1.50"), ("-0.05", "-0.05"), (".5", "0.5"), ("-.5", "-0.5"), ("+2.0", "2.0"), ("007.10", "7.10"), ("-0.0", "0.0"),
+        ("12", "12"), ("12345678901234567890.123", "12345678901234567890.123"), ("0.30000000000000004", "0.30000000000000004"),
+        ("1e-7", "0.0000001"), ("1.5E+3", "1500"), ("1.234e2", "123.4"), ("2e0", "2"), ("1e400", "none"), ("1e-400", "none"),
+        ("1e99", "1${"0".repeat(99)}"), ("1e100", "none"), ("9".repeat(100), "9".repeat(100)), ("9".repeat(101), "none"),
+        ("", "none"), (".", "none"), ("-", "none"), ("5.", "none"), ("1.2.3", "none"), ("1e", "none"), ("1e5x", "none"), ("x", "none"),
+        ("1,5", "none"), ("é", "none"), ("--1", "none"), (" 1", "none"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, show(decimal(c.0)), c.1) }
+}
+
+test "calculating with fractions" {
+    let cases = [
+        ("0.1", "+", "0.2", "0.3"), ("1.50", "+", "2", "3.50"), ("0.1", "-", "0.35", "-0.25"), ("1.5", "*", "-1.5", "-2.25"),
+        ("7.0", "/", "2", "3.5"), ("8.0", "/", "2", "4.0"), ("1.0", "/", "3", "0.33333333333333333333"),
+        ("2.0", "/", "-3", "-0.66666666666666666667"), ("1", "/", "0.004", "250.0"), ("0.0", "/", "5", "0.0"),
+        ("1.0", "/", "0.0", "none"), ("7.5", "%", "2", "1.5"), ("-7.5", "%", "2", "-1.5"), ("1.0", "%", "0", "none"),
+        // More than 20 places are rounded, halves away from zero.
+        ("0.00000000005", "*", "0.0000000001", "0.00000000000000000001"), ("-0.00000000005", "*", "0.0000000001", "-0.00000000000000000001"),
+        ("0.00000000004", "*", "0.0000000001", "0.00000000000000000000"),
+        ("1e60", "*", "1e60", "none"),
+    ]
+    for c in cases {
+        let (a, b) = (read_it(c.0), read_it(c.2))
+        let got = match c.1 { "+" => a.plus(b), "-" => a.minus(b), "*" => a.times(b), "/" => a.over(b), _ => a.remainder(b) }
+        std.test.assert_eq("${c.0} ${c.1} ${c.2}", show(got), c.3)
+    }
+    assert read_it("1.0").order(read_it("1")) == .Equal && read_it("-1.5").order(read_it("-1.25")) == .Less
+}
+
+/// Against whole numbers, which count hundredths and tenths.
+test "fractions agree with whole numbers" (seed: u64) {
+    let x = seed * 7919 + 1
+    for _ in 0..300 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let a = (x >> 4).to_i64() % 20001 - 10000
+        x = (x * 1103515245 + 12345) % 2147483648
+        let b = (x >> 4).to_i64() % 2001 - 1000
+        let p = Decimal { digits: std.bigint.BigInt.from_i64(a), places: 2 }
+        let q = Decimal { digits: std.bigint.BigInt.from_i64(b), places: 1 }
+        assert sure(p.plus(q)).order(Decimal { digits: std.bigint.BigInt.from_i64(a + b * 10), places: 2 }) == .Equal
+        assert sure(p.times(q)).order(Decimal { digits: std.bigint.BigInt.from_i64(a * b), places: 3 }) == .Equal
+        assert p.order(q) == a.cmp(b * 10)
+        assert show(decimal(p.to_text())) == p.to_text()
+        if b != 0 { assert sure(p.remainder(q)).order(Decimal { digits: std.bigint.BigInt.from_i64(a % (b * 10)), places: 2 }) == .Equal }
+    }
+}

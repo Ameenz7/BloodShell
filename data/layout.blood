@@ -75,7 +75,7 @@ fn step(widths: Vec<u64>, widest: u64, excess: u64) -> u64 {
 fn is_numeric(t: Table, c: u64) -> bool {
     let any = false
     for row in t.rows {
-        match row[c] { .Number { .. } => any = true, .Empty => {}, _ => return false }
+        match row[c] { .Number { .. } | .Fraction { .. } => any = true, .Empty => {}, _ => return false }
     }
     any
 }

@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Tables: `where`, `select`, `sort-by`, `first`, `from` and `to` for JSON and CSV, with `ls` and `ps` as sources (M6).
+- Exact fractions in code, JSON and CSV: `where price > 9.99`, and `7.0 / 2` is `3.5`. `7 / 2` is still `3`.
+- `column("unit price")` in `where`, for columns whose names are not plain words.
+- Fixed: at the prompt, a signal sent to a job that had only just started was lost, as in `sleep 9 & kill %1`.
 - **Changed:** after a `|`, those words are no longer looked up as programs. `<` and `>` in code now also order texts.
 - `~/.config/bsh/config.bsh` runs before the first prompt (M6).
 - Job control: `&`, Ctrl-Z, `jobs`, `fg`, `bg`, `wait` and `kill %1` (M6).

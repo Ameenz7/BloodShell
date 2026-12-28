@@ -102,9 +102,11 @@ priv fn Session.expect(mut s: Session, want: str) needs { pty.PtySys, std.os.Lib
             s.seen.push_bytes(rest)
             return
         }
-        if (s.p.read_within(mut s.seen, std.time.seconds(10)) ?? 0) == 0 {
-            fail std.sys.io(.UnexpectedEof, "waiting for `$want`, got `$text`")
+        let why = match try s.p.read_within(mut s.seen, std.time.seconds(10)) {
+            .Ok(n) => if n > 0 { continue } else { "the shell has ended" },
+            .Err(e) => e.kind.message(),
         }
+        fail std.sys.io(.UnexpectedEof, "$why while waiting for `$want`, got `$text`")
     }
 }
 
@@ -166,7 +168,11 @@ priv fn converse(mut s: Session, dir: str) needs { pty.PtySys, std.os.Libc } fai
     s.type_in("sh -c 'exit 9'\n")?
     s.expect("[9] / $$ ")?
     // Ctrl-C ends a wait for the other end of a FIFO.
-    s.type_in("mkfifo $dir/p; cat < $dir/p\n")?
+    s.type_in("mkfifo $dir/p\n")?
+    s.expect("\x1b[?2004l")?
+    s.expect("/ $$ ")?
+    // Not on the same line, as the key could come just when `mkfifo` ends, and be lost with it.
+    s.type_in("cat < $dir/p\n")?
     s.expect("cat < $dir/p")?
     // The end of editing: the command starts now.
     s.expect("\x1b[?2004l")?
@@ -252,7 +258,7 @@ priv fn finish(move s: Session, result: Result<(), std.sys.IoError>) -> pty.Exit
     needs { pty.PtySys, std.os.Libc, std.test.Asserts } {
     let Session { p, .. } = move s
     let status = if result is .Ok(_) { pty.Pty.close(move p) } else { pty.Pty.kill_and_close(move p) }
-    if result is .Err(e) { std.test.assert_eq("session: ${e.path}", "failed", "worked") }
+    if result is .Err(e) { std.test.assert_eq("session: ${e.kind.message()}: ${e.path}", "failed", "worked") }
     status
 }
 
@@ -268,7 +274,8 @@ test "an interactive session" {
     }
 }
 
-/// Reads until the shell has gone.
+/// Reads until the shell has gone. It must be at its prompt: the terminal turns a Ctrl-D that comes
+/// earlier into another byte.
 priv fn Session.leave(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     s.type_in("\x04")?
     while s.p.read_within(mut s.seen, std.time.seconds(10))? > 0 {}
@@ -300,6 +307,7 @@ priv fn edit_lines(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std
     s.expect("search `ho pa`: echo pas''ted")?
     s.type_in("\r")?
     s.expect("pasted\r\n")?
+    s.expect("~ $$ ")?
     s.leave()?
 }
 
@@ -309,6 +317,7 @@ priv fn recall(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys
     s.expect("echo pas''ted")?
     s.type_in("\r")?
     s.expect("pasted\r\n")?
+    s.expect("/ $$ ")?
     s.leave()?
 }
 
@@ -347,15 +356,15 @@ test "editing, history and a plain terminal" {
 priv fn juggle(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     s.expect("/ $$ ")?
     // In the background, and reported when it ends.
+    // It may end before the next prompt or later, so do not wait for that prompt.
     s.type_in("sh -c 'exit 3' &\n")?
     s.expect("[1] ")?
-    s.expect("/ $$ ")?
     s.type_in("sleep 0.3\n")?
     s.expect("[1] failed with status 3  sh -c 'exit 3'\r\n")?
     s.expect("/ $$ ")?
     // Reading the terminal pauses it until it is in the foreground.
     s.type_in("cat &\n")?
-    s.expect("/ $$ ")?
+    s.expect("[1] ")?
     s.type_in("sleep 0.3\n")?
     s.expect("[1] paused  cat\r\n")?
     s.expect("/ $$ ")?
@@ -393,6 +402,12 @@ priv fn juggle(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys
     s.expect("[2] running  sleep 42\r\n[1] running  sleep 41\r\n[2] running  sleep 42\r\n")?
     s.type_in("kill %1 %2; wait\n")?
     s.expect("[143] / $$ ")?
+    // A signal is not lost if it comes before the job has begun.
+    for _ in 0..20 {
+        s.type_in("sleep 41 & kill %1; wait\n")?
+        s.expect("\x1b[?2004l")?
+        s.expect("[143] / $$ ")?
+    }
     // Leaving paused jobs needs to be said twice.
     s.type_in("sleep 43\n")?
     s.expect("\x1b[?2004l")?
@@ -501,6 +516,13 @@ test "tables in pipelines" {
             ("cat p.json | from json | where name == 5", "bsh: -c:1:37: cannot compare text with a number; `number(...)` turns text into a number (in row 1)\n2"),
             ("cat p.json | from json | where age", "bsh: -c:1:32: `where` needs true or false, not a number (in row 1)\n2"),
             ("cat p.json | from json | sort-by age", "bsh: `age` cannot be sorted: it has a number, and in row 3 text\n1"),
+            // Fractions, and columns whose names are not plain words.
+            ("printf 'item,unit price\\npen,9.99\\ncup,10\\nbox,1.50\\n' | from csv | where column('unit price') > 9.98 | sort-by 'unit price' desc | to csv",
+                "item,unit price\ncup,10\npen,9.99\n0"),
+            ("printf 'a b,if\\n1,2\\n4,3\\n' | from csv | where column('a b') * 1.5 > column('if') | to json", "[\n  {\"a b\": 4, \"if\": 3}\n]\n0"),
+            ("echo '[{\"p\":1.50,\"q\":1e-7},{\"p\":2}]' | from json | where p < 1.75 | to json", "[\n  {\"p\": 1.50, \"q\": 0.0000001}\n]\n0"),
+            ("let size = 5; ls w/sub | where column('size') > 1 | select name", "0"),
+            ("let a = 5; ls w/sub | where column('a') > 1", "bsh: -c:1:29: there is no column `a`; there are: name, kind, size, modified\n2"),
             // Names that are not there; code cannot be handled by `||`, but a failed command can.
             ("if try ls w/sub | where sise > 1 { }; echo no", "bsh: -c:1:25: `sise` is neither a column nor a variable; the columns are: name, kind, size, modified\n2"),
             ("ls w/sub | select sise || echo $$?", "1\nbsh: there is no column `sise`; there are: name, kind, size, modified\n0"),
@@ -538,7 +560,7 @@ test "tables in pipelines" {
 priv fn look_at_tables(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     s.expect("/ $$ ")?
     // Cut to the 101 columns of the terminal.
-    s.type_in("seq 1005 | sed 's/^/12345678901234567890123456789012345678901234567890,x,/;1s/.*/long,b,count/' | from csv\n")?
+    s.type_in("seq 1005 | sed 's/^/x2345678901234567890123456789012345678901234567890,x,/;1s/.*/long,b,count/' | from csv\n")?
     s.expect("long                                                b  count\r\n")?
     s.expect("(4 more rows)\r\n")?
     s.expect("/ $$ ")?

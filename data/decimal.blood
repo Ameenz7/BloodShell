@@ -1,0 +1,125 @@
+/// Numbers with a fraction, exactly as written: 0.1 is a tenth, and 1.50 keeps its zero.
+namespace data
+
+/// `digits` divided by ten `places` times.
+pub struct Decimal { digits: std.bigint.BigInt, places: u64 }
+
+/// The most digits that a number can have.
+const MAX_DIGITS: u64 = 100
+/// How many places a result keeps, as 1.0 / 3 never ends.
+const MAX_PLACES: u64 = 20
+
+/// Reads `-12.50`, `.5` or `1e-7`. None if it is something else, or has too many digits.
+pub fn decimal(text: str) -> Option<Decimal> {
+    let i: u64 = 0
+    let negative = text.starts_with("-")
+    if negative || text.starts_with("+") { i = 1 }
+    let digits = ""
+    let places: u64 = 0
+    let from = i
+    while i < text.len() && is_digit(text.byte(i)) { i += 1 }
+    digits.push(text[from..i])
+    if i < text.len() && text.byte(i) == '.' {
+        let start = i + 1
+        i = start
+        while i < text.len() && is_digit(text.byte(i)) { i += 1 }
+        if i == start { return .None }
+        places = i - start
+        digits.push(text[start..i])
+    }
+    if digits.is_empty() || digits.len() > MAX_DIGITS { return .None }
+    if i < text.len() {
+        if text.byte(i) != 'e' && text.byte(i) != 'E' { return .None }
+        let power: Option<i64> = try std.num.parse_i64(text[i + 1..text.len()])
+        let .Some(p) = power else { return .None }
+        if p > 100 || p < -100 { return .None }
+        let left = places.to_i64() - p
+        if left < 0 { digits.push("0".repeat((0 - left).to_u64())) }
+        places = std.num.max(left, 0).to_u64()
+        if digits.len() > MAX_DIGITS || places > MAX_DIGITS { return .None }
+    }
+    let read: Option<std.bigint.BigInt> = try std.bigint.BigInt.parse(digits)
+    let .Some(value) = read else { return .None }
+    .Some(Decimal { digits: if negative { value.neg() } else { value }, places })
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+pub fn Decimal.to_text(d: Decimal) -> str {
+    let digits = d.digits.abs().to_str()
+    if digits.len() <= d.places { digits = "${"0".repeat(d.places + 1 - digits.len())}$digits" }
+    let whole = digits.len() - d.places
+    let sign = if d.digits.is_neg() { "-" } else { "" }
+    if d.places == 0 { "$sign$digits" } else { "$sign${digits[0..whole]}.${digits[whole..digits.len()]}" }
+}
+
+/// `d` written with more places.
+fn Decimal.scaled(d: Decimal, places: u64) -> std.bigint.BigInt {
+    if places <= d.places { d.digits.clone() } else { d.digits.mul(ten_to(places - d.places)) }
+}
+
+fn ten_to(n: u64) -> std.bigint.BigInt {
+    let out = std.bigint.BigInt.one()
+    for _ in 0..n / 18 { out = out.mul(std.bigint.BigInt.from_u64(1_000_000_000_000_000_000)) }
+    let rest: u64 = 1
+    for _ in 0..n % 18 { rest *= 10 }
+    out.mul(std.bigint.BigInt.from_u64(rest))
+}
+
+fn Decimal.order(a: Decimal, b: Decimal) -> std.Ordering {
+    if a.places == b.places { return a.digits.cmp(b.digits) }
+    let places = std.num.max(a.places, b.places)
+    a.scaled(places).cmp(b.scaled(places))
+}
+
+/// `a / b` to the nearest whole number, halves away from zero. `b` is not zero.
+fn nearest(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let .Ok((q, r)) = try a.div_rem(b) else { return std.bigint.BigInt.zero() }
+    let twice = r.abs().add(r.abs())
+    if twice.cmp(b.abs()) == .Less { return q }
+    if a.is_neg() != b.is_neg() { q.sub(std.bigint.BigInt.one()) } else { q.add(std.bigint.BigInt.one()) }
+}
+
+/// A result, with no more places than are kept. None if it is too large.
+fn result(move digits: std.bigint.BigInt, places: u64) -> Option<Decimal> {
+    let d = if places <= MAX_PLACES { Decimal { digits, places } } else {
+        Decimal { digits: nearest(digits, ten_to(places - MAX_PLACES)), places: MAX_PLACES }
+    }
+    if d.digits.abs().to_str().len() > MAX_DIGITS { .None } else { .Some(d) }
+}
+
+pub fn Decimal.is_zero(d: Decimal) -> bool { d.digits.is_zero() }
+
+pub fn Decimal.plus(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let places = std.num.max(a.places, b.places)
+    result(a.scaled(places).add(b.scaled(places)), places)
+}
+
+pub fn Decimal.minus(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let places = std.num.max(a.places, b.places)
+    result(a.scaled(places).sub(b.scaled(places)), places)
+}
+
+pub fn Decimal.times(a: Decimal, b: Decimal) -> Option<Decimal> { result(a.digits.mul(b.digits), a.places + b.places) }
+
+/// None also if `b` is zero. The result has one place at least, so that it still divides as a fraction.
+pub fn Decimal.over(a: Decimal, b: Decimal) -> Option<Decimal> {
+    if b.is_zero() { return .None }
+    let digits = nearest(a.digits.mul(ten_to(MAX_PLACES + b.places)), b.digits.mul(ten_to(a.places)))
+    let places = MAX_PLACES
+    let ten = std.bigint.BigInt.from_u64(10)
+    while places > 1 {
+        let .Ok((q, r)) = try digits.div_rem(ten) else { break }
+        if !r.is_zero() { break }
+        digits = q
+        places -= 1
+    }
+    result(move digits, places)
+}
+
+/// What is left after taking `b` away a whole number of times. It has the sign of `a`. None also if `b` is zero.
+pub fn Decimal.remainder(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let places = std.num.max(a.places, b.places)
+    let .Ok(left) = try a.scaled(places).rem(b.scaled(places)) else { return .None }
+    result(move left, places)
+}

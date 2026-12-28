@@ -67,6 +67,8 @@ fn show_list(items: Vec<Expr>) -> str {
 fn show_expr(e: Expr) -> str {
     match e {
         .Number { value } => "$value",
+        .Fraction { value } => value.to_text(),
+        .Column { name, .. } => "column($name)",
         .Bool { value } => "$value",
         .Text { word } | .Output { word } => show_word(word),
         .Name { name, .. } => name.clone(),

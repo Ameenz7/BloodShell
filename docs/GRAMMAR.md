@@ -41,7 +41,7 @@ What scripts mean, and what happens when something fails, is in [SCRIPTING](SCRI
 
 ```text
 expr    = expr operator expr | "not" expr | "-" operand | operand
-operand = number | "true" | "false" | "'text'" | "\"text\"" | name | call | "$(" script ")"
+operand = number [ "." digits ] | "true" | "false" | "'text'" | "\"text\"" | name | call | "$(" script ")"
         | "[" [ expr { "," expr } ] "]" | "(" expr ")" | operand "[" expr "]" | "try" step
 ```
 

@@ -65,7 +65,7 @@ fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
     match tok {
         .End => return false,
         .Newline => if w.brackets == 0 { w.new_statement() },
-        .Number { .. } => {}
+        .Number { .. } | .Fraction { .. } => {}
         .Text { .. } | .Output { .. } => mark_word(src, at, w.cur.pos, mut w.marks),
         .Name { name } => {
             w.mark(at, if is_reserved(name) || peek(src, w.cur.pos) == '(' { .Keyword } else { .Variable })
