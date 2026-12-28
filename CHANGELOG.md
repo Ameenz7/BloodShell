@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tables: `where`, `select`, `sort-by`, `first`, `from` and `to` for JSON and CSV, with `ls` and `ps` as sources (M6).
+- **Changed:** after a `|`, those words are no longer looked up as programs. `<` and `>` in code now also order texts.
 - `~/.config/bsh/config.bsh` runs before the first prompt (M6).
 - Job control: `&`, Ctrl-Z, `jobs`, `fg`, `bg`, `wait` and `kill %1` (M6).
 - **Changed:** Ctrl-Z pauses a program instead of resuming it at once.

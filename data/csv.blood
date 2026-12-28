@@ -1,0 +1,132 @@
+/// Tables from and to CSV, as in RFC 4180: fields may be in double quotes, and `""` in them is a quote.
+namespace data
+
+/// Reads CSV whose first line names the columns. A column whose values are all whole numbers, or all `true` and
+/// `false`, gets values of that kind; an empty field is an empty cell in any column.
+pub fn from_csv(src: [u8]) -> Table fails { Problem } {
+    let r = CsvReader { at: 0, line: 1 }
+    // A byte order mark, as Excel writes.
+    if src.len() >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF { r.at = 3 }
+    let t = Table.new([])
+    let .Some(header) = r.record(src)? else { return t }
+    for i in 0..header.len() {
+        let name = std.text.from_utf8_lossy(header[i].view_of())
+        if name.is_empty() { name = "column${i + 1}" }
+        if t.columns.contains(name) { fail Problem { message: "from csv: there are two columns `$name`" } }
+        t.columns.push(name)
+    }
+    loop {
+        let line = r.line
+        let .Some(fields) = r.record(src)? else { break }
+        if fields.len() != t.columns.len() {
+            fail Problem { message: "from csv: line $line has ${fields.len()} values for ${t.columns.len()} columns" }
+        }
+        let row: Vec<Value> = []
+        for f in fields { row.push(if f.is_empty() { .Empty } else { .Text { bytes: f.clone() } }) }
+        t.rows.push(row)
+    }
+    for c in 0..t.columns.len() { find_kind(mut t, c) }
+    t
+}
+
+@derive(Copy)
+struct CsvReader { at: u64, line: u64 }
+
+/// The next line that is not blank, split into fields. None at the end.
+fn CsvReader.record(mut r: CsvReader, src: [u8]) -> Option<Vec<std.bytes.Bytes>> fails { Problem } {
+    while r.at < src.len() && (src[r.at] == '\n' || src[r.at] == '\r') {
+        if src[r.at] == '\n' { r.line += 1 }
+        r.at += 1
+    }
+    if r.at >= src.len() { return .None }
+    let out: Vec<std.bytes.Bytes> = []
+    loop {
+        out.push(r.field(src)?)
+        if r.at >= src.len() { break }
+        let end = src[r.at]
+        r.at += 1
+        if end == '\r' && r.at < src.len() && src[r.at] == '\n' { r.at += 1 }
+        if end != ',' { r.line += 1; break }
+    }
+    .Some(out)
+}
+
+/// Reads up to the `,` or line break that ends a field.
+fn CsvReader.field(mut r: CsvReader, src: [u8]) -> std.bytes.Bytes fails { Problem } {
+    let out = std.bytes.Bytes.new()
+    if r.at < src.len() && src[r.at] == '"' {
+        let line = r.line
+        r.at += 1
+        loop {
+            if r.at >= src.len() { fail Problem { message: "from csv: the quote in line $line is not closed" } }
+            let c = src[r.at]
+            r.at += 1
+            if c == '"' {
+                if r.at >= src.len() || src[r.at] != '"' { break }
+                r.at += 1
+            }
+            if c == '\n' { r.line += 1 }
+            out.push_byte(c)
+        }
+        if r.at < src.len() && src[r.at] != ',' && src[r.at] != '\n' && src[r.at] != '\r' {
+            fail Problem { message: "from csv: line ${r.line} has text after a closing quote" }
+        }
+        return out
+    }
+    let from = r.at
+    while r.at < src.len() && src[r.at] != ',' && src[r.at] != '\n' && src[r.at] != '\r' { r.at += 1 }
+    out.push_bytes(src[from..r.at])
+    out
+}
+
+/// Turns a column of text into numbers or true and false if that loses nothing: `007` is not a number.
+fn find_kind(mut t: Table, c: u64) {
+    let kind = ""
+    for row in t.rows {
+        let v = typed(row[c])
+        if v is .Empty { continue }
+        if v is .Text { .. } || (!kind.is_empty() && kind != v.kind()) { return }
+        kind = v.kind()
+    }
+    for r in 0..t.rows.len() { t.rows[r][c] = typed(t.rows[r][c]) }
+}
+
+/// The number or truth value that a text says exactly, or else the value itself.
+fn typed(v: Value) -> Value {
+    let .Text { bytes } = v else { return v.clone() }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    if text == "true" || text == "false" { return .Bool { value: text == "true" } }
+    match whole_number(text) { .Some(value) => .Number { value }, .None => v.clone() }
+}
+
+pub fn Table.to_csv(t: Table) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if t.columns.len() == 0 { return out }
+    for i in 0..t.columns.len() {
+        if i > 0 { out.push_byte(',') }
+        put_field(mut out, std.bytes.of_str(t.columns[i]))
+    }
+    out.push_byte('\n')
+    for row in t.rows {
+        // A row with one empty cell would be a blank line, which readers skip.
+        if row.len() == 1 && row[0].is_blank() { out.push_str("\"\"\n"); continue }
+        for i in 0..row.len() {
+            if i > 0 { out.push_byte(',') }
+            put_field(mut out, (row[i].to_bytes() ?? std.bytes.Bytes.new()).view_of())
+        }
+        out.push_byte('\n')
+    }
+    out
+}
+
+fn put_field(mut out: std.bytes.Bytes, text: [u8]) {
+    let quoted = text.len() > 0 && (text[0] == ' ' || text[text.len() - 1] == ' ')
+    for b in text { if b == ',' || b == '"' || b == '\n' || b == '\r' { quoted = true } }
+    if !quoted { out.push_bytes(text); return }
+    out.push_byte('"')
+    for b in text {
+        if b == '"' { out.push_byte('"') }
+        out.push_byte(b)
+    }
+    out.push_byte('"')
+}

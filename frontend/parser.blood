@@ -111,6 +111,7 @@ fn Parser.pipeline(mut p: Parser, src: [u8]) -> Pipeline fails { ParseError } {
         p.skip_newlines(src)?
         commands.push(p.command(src, true)?)
     }
+    check_tables(commands)?
     Pipeline { commands, end: p.at }
 }
 
@@ -134,7 +135,11 @@ fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { Pars
                         p.advance(src)?
                         continue
                     }
-                    refuse_code(word, piped)?
+                    refuse_code(word)?
+                    if piped && text == b"where" {
+                        words.push(word)
+                        return Command { env, words, redirects, condition: .Some(p.filter(src)?), at }
+                    }
                 }
                 let end = p.cur.pos
                 let may_call = words.len() == 0 && is_name(word)
@@ -152,7 +157,7 @@ fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { Pars
         if p.tok is .Open {
             fail .Syntax { at: p.at, message: "unexpected `(`; quote it to use it in an argument" }
         }
-        return Command { env, words, redirects, at }
+        return Command { env, words, redirects, condition: .None, at }
     }
     if env.len() > 0 {
         fail .Syntax { at, message: "`${env[0].name}=...` needs a command after it; use `let` or `export` to set a variable" }
@@ -160,7 +165,7 @@ fn Parser.command(mut p: Parser, src: [u8], piped: bool) -> Command fails { Pars
     if redirects.len() > 0 { fail .Syntax { at, message: "a redirect needs a command" } }
     if p.tok is .End { fail .Incomplete { at: p.at, wanted: "a command" } }
     p.unexpected()?
-    Command { env, words, redirects, at }
+    Command { env, words, redirects, condition: .None, at }
 }
 
 /// Reads the target of a redirect whose operator is the current token.
@@ -234,10 +239,9 @@ fn assignment(w: Word) -> Option<EnvSet> {
 }
 
 /// Refuses first words that belong to code, where only a command can stand.
-fn refuse_code(w: Word, piped: bool) fails { ParseError } {
+fn refuse_code(w: Word) fails { ParseError } {
     let .Some(bytes) = plain(w) else { return }
     let text = std.text.from_utf8_lossy(bytes)
-    if piped && text == "where" { fail .Syntax { at: w.at, message: "`where` is not supported yet" } }
     if text == "try" { fail .Syntax { at: w.at, message: "`try` belongs in code, as in `if try COMMAND {`" } }
     if keyword(.Word { word: w.clone() }) != "" { fail .Syntax { at: w.at, message: "`$text` cannot be used here" } }
     if text == "!" { fail .Syntax { at: w.at, message: "`!` before a command is not supported" } }

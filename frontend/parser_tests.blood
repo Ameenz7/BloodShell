@@ -131,7 +131,28 @@ test "commands and code do not mix" {
     expect("let x = $$y", "error 8: in code a variable is written without `$$`")
     expect("let x = a && b", "error 10: in code, write `and` instead of `&&`")
     expect("let x = ./a", "error 8: this has no meaning in code; put text in quotes")
-    expect("ps | where cpu > 5", "error 5: `where` is not supported yet")
+}
+
+test "commands for tables" {
+    expect("ls | where size > 5 and kind == 'file' | first 3", "[ls] | [where] ((size > 5) and (kind == [\"file\"])) | [first][3]")
+    expect("ls | where a # note\n| select b; c", "[ls] | [where] a | [select][b]; [c]")
+    expect("ls | where a &\nb", "[ls] | [where] a &; [b]")
+    expect("if try ls | where a > 1 { b }", "if (try [ls] | [where] (a > 1)) { [b] }")
+    expect("if a { ls | where b }", "if a { [ls] | [where] b }")
+    expect("let x = $$(ls | where a)", "let x = [\"$$([ls] | [where] a)\"]")
+    expect("cat f | from json | to csv > g", "[cat][f] | [from][json] | [to][csv] 1>[g]")
+    expect("from csv < f | where a", "[from][csv] 0<[f] | [where] a")
+    // Anywhere else they are ordinary commands.
+    expect("first 3; select | to; 'where' x", "error 18: `to` needs a table, but `select` gives text; put `from json` or `from csv` between them")
+    expect("first 3; from me; ls | 'where' a", "[first][3]; [from][me]; [ls] | [\"where\"][a]")
+    // Text and tables do not meet, which is known before anything runs.
+    expect("rm x; cat f | where a > 1", "error 14: `where` needs a table, but `cat` gives text; put `from json` or `from csv` between them")
+    expect("$$x | first 1", "error 5: `first` needs a table, but the command before it gives text; put `from json` or `from csv` between them")
+    expect("ls | to csv | first 1", "error 14: `first` needs a table, but `to` gives text; put `from json` or `from csv` between them")
+    expect("ls | where a | from json", "error 15: `from` reads text, but `where` gives a table already")
+    expect("ls | where", "incomplete 10: expected a value")
+    expect("ls | where a b", "error 13: unexpected `b`")
+    expect("ls | where a && b", "error 13: in code, write `and` instead of `&&`")
 }
 
 test "what binds to what" {

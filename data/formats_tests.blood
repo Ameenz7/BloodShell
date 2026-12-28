@@ -1,0 +1,107 @@
+namespace data
+
+priv fn plain(v: Value) -> str { std.text.from_utf8_lossy((v.to_bytes() ?? std.bytes.Bytes.new()).view_of()) }
+
+/// Each cell with its kind: `n1` a number, `btrue`, `"text"`, `-` empty, `j1.5` JSON.
+priv fn describe(t: Table) -> str {
+    let out = joined(t.columns, ",")
+    for row in t.rows {
+        out.push("|")
+        for i in 0..row.len() {
+            if i > 0 { out.push(",") }
+            let text = plain(row[i])
+            out.push(match row[i] { .Number { .. } => "n$text", .Bool { .. } => "b$text", .Text { .. } => "'$text'", .Empty => "-", _ => "j$text" })
+        }
+    }
+    out
+}
+
+priv fn read(src: str, csv: bool) -> str {
+    let b = std.bytes.of_str(src)
+    match try { if csv { from_csv(b)? } else { from_json(b)? } } { .Ok(t) => describe(t), .Err(e) => e.message }
+}
+
+test "reading CSV" {
+    let cases = [
+        ("a,b\n1,x\n-2,y\n", "a,b|n1,'x'|n-2,'y'"),
+        ("a,b\r\n1,x\r\n\r\n2,y", "a,b|n1,'x'|n2,'y'"),
+        ("\u{feff}a\n1", "a|n1"),
+        // Only a column in which every value agrees is of a kind. Empty cells do not count.
+        ("a,b,c,d\n1,1,true,\nx,,false,\n", "a,b,c,d|'1',n1,btrue,-|'x',-,bfalse,-"),
+        ("zip,big,part\n007,99999999999999999999,1.5\n", "zip,big,part|'007','99999999999999999999','1.5'"),
+        ("a\ntrue\n1\n", "a|'true'|'1'"),
+        ("a,\"b \"\"c\"\", d\"\n\"x\ny\",\" z\"\n", "a,b \"c\", d|'x\ny',' z'"),
+        ("a,b", "a,b"),
+        ("", ""),
+        (",a\n0,x\n", "column1,a|n0,'x'"),
+        ("a,b\n1\n", "from csv: line 2 has 1 values for 2 columns"),
+        ("a,b\n\"x\ny\",2\n1,2,3\n", "from csv: line 4 has 3 values for 2 columns"),
+        ("a,a\n", "from csv: there are two columns `a`"),
+        ("a\n\"x", "from csv: the quote in line 2 is not closed"),
+        ("a\n\"x\"y\n", "from csv: line 2 has text after a closing quote"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, read(c.0, true), c.1) }
+}
+
+test "reading JSON" {
+    let cases = [
+        ("[{\"a\": 1, \"b\": \"x\"}, {\"b\": \"y\", \"a\": -2}]", "a,b|n1,'x'|n-2,'y'"),
+        // Values of different kinds stay as they are, and what some objects lack is empty.
+        ("[{\"a\": 1}, {\"a\": \"1\", \"b\": true}, {\"c\": null}]", "a,b,c|n1,-,-|'1',btrue,-|-,-,-"),
+        ("[{\"a\": 1.50, \"b\": [1, {\"c\": 2}], \"d\": 12345678901234567890}]", "a,b,d|j1.50,j[1,{\"c\":2}],j12345678901234567890"),
+        ("{\"a\": \"\\u00e9\\n\"}", "a|'é\n'"),
+        ("[]", ""),
+        ("[{}]", "|"),
+        ("[1]", "from json: expected a list of objects, but item 1 is a number"),
+        ("\"x\"", "from json: expected a list of objects, not text"),
+        ("[\n{\"a\": }]", "from json: line 2 is not valid JSON"),
+        ("", "from json: line 1 is not valid JSON"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, read(c.0, false), c.1) }
+}
+
+test "writing" {
+    let t = Table { columns: ["a", "b, c"], rows: [
+        [.Text { bytes: to_text("x \"y\"\n") }, .Number { value: -1 }],
+        [.Text { bytes: to_text(" z") }, .Empty],
+        [.Json { text: "1.5" }, .Bool { value: true }],
+    ] }
+    std.test.assert_eq("csv", std.text.from_utf8_lossy(t.to_csv().view_of()), "a,\"b, c\"\n\"x \"\"y\"\"\n\",-1\n\" z\",\n1.5,true\n")
+    std.test.assert_eq("json", std.text.from_utf8_lossy(t.to_json()?.view_of()),
+        "[\n  {\"a\": \"x \\\"y\\\"\\n\", \"b, c\": -1},\n  {\"a\": \" z\", \"b, c\": null},\n  {\"a\": 1.5, \"b, c\": true}\n]\n")
+    assert std.text.from_utf8_lossy(Table.new([]).to_json()?.view_of()) == "[]\n" && Table.new([]).to_csv().is_empty()
+    let raw = std.bytes.Bytes.new()
+    raw.push_byte(255)
+    match try (Table { columns: ["n"], rows: [[.Text { bytes: raw }]] }).to_json() {
+        .Ok(_) => assert false,
+        .Err(e) => std.test.assert_eq("utf8", e.message, "to json: `n` is not UTF-8 text in row 1"),
+    }
+}
+
+/// What was written reads back the same, whatever is in it.
+test "nothing is lost on the way" (seed: u64) {
+    let pieces = ["a", ",", "\"", "\n", "\r", " ", "1", "é", "true", "\\", ";", "{", "0"]
+    let x = seed * 7919 + 1
+    for _ in 0..300 {
+        let t = Table.new(["x", "y z", "\"q\""])
+        for _ in 0..x % 5 {
+            let row: Vec<Value> = []
+            for _ in 0..3 {
+                let text = ""
+                x = (x * 1103515245 + 12345) % 2147483648
+                for k in 0..(x >> 5) % 5 {
+                    x = (x * 1103515245 + 12345 + k) % 2147483648
+                    text.push(pieces[(x >> 8) % pieces.len()])
+                }
+                row.push(if text.is_empty() { .Empty } else { .Text { bytes: to_text(text) } })
+            }
+            t.rows.push(row)
+        }
+        let json = from_json(t.to_json()?.view_of())?
+        if t.rows.len() > 0 { std.test.assert_eq("json", describe(json), describe(t)) }
+        // CSV does not say what is text, so compare without kinds.
+        let csv = from_csv(t.to_csv().view_of())?
+        assert csv.rows.len() == t.rows.len()
+        for r in 0..t.rows.len() { for c in 0..3 { std.test.assert_eq("csv", plain(csv.rows[r][c]), plain(t.rows[r][c])) } }
+    }
+}

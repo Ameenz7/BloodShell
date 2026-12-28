@@ -40,6 +40,8 @@ pub extern service Unix {
     fn sigprocmask(how: i32, set: std.sys.SigSet, old: Option<std.sys.SigSet>) -> i32 = "sigprocmask";
     fn execve(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
     fn _exit(status: i32) = "_exit";
+    fn tzset() = "tzset";
+    fn localtime(seconds: Seconds, mut parts: CalendarTime) -> u64 = "localtime_r";
     /// Gives the address where it finds `byte`; `CText` uses it to learn where a buffer is.
     fn find(@ptr text: [u8], byte: i32, count: u64) -> u64 = "memchr";
 }
@@ -259,16 +261,14 @@ pub fn Job.start(mut job: Job, p: Program) needs { Unix } fails { LaunchError } 
     }
 }
 
-/// Makes a copy of the shell itself in this job, with these descriptors as its input and output;
-/// negative for the shell's own. True in the copy, which must end with `leave`. Programs it starts stay
+/// Makes a copy of the shell itself in this job, with descriptors as in `Program.fds`. True in the copy, which must end with `leave`. Programs it starts stay
 /// in its process group.
-pub fn Job.copy_shell(mut job: Job, input: i32, output: i32) -> bool needs { Unix } fails { std.sys.IoError } {
+pub fn Job.copy_shell(mut job: Job, fds: [i32; 10]) -> bool needs { Unix } fails { std.sys.IoError } {
     try {
         let pid = Unix.fork()?
         if pid == 0 {
-            join(job.mode, 0)?
-            if input >= 0 { let _ = Unix.dup2(input, 0)? }
-            if output >= 0 { let _ = Unix.dup2(output, 1)? }
+            join(job.mode, job.group)?
+            place(fds)?
             accept_signals(job.mode)
             return true
         }
@@ -287,6 +287,11 @@ priv fn join(mode: Foreground, leader: i32) needs { Unix } fails { std.os.Errno 
     for sig in [SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU] { let _ = Unix.signal(sig, 0) }
 }
 
+/// In a new process: puts its descriptors where they belong.
+priv fn place(fds: [i32; 10]) needs { Unix } fails { std.os.Errno } {
+    for i in 0..NAMED { if fds[i] >= FIRST_OWN { let _ = Unix.dup2(fds[i], i.to_i32())? } }
+}
+
 /// The last step, so that a signal cannot act while the setup is half done.
 priv fn accept_signals(mode: Foreground) needs { Unix } {
     if mode == .OwnGroup { let _ = Unix.sigprocmask(std.sys.SIG_SETMASK, signal_set([]), .None) }
@@ -297,7 +302,7 @@ priv fn become(mode: Foreground, leader: i32, fds: [i32; 10], path: [u8], argv: 
     -> std.sys.IoError needs { Unix } {
     try {
         join(mode, leader)?
-        for i in 0..NAMED { if fds[i] >= FIRST_OWN { let _ = Unix.dup2(fds[i], i.to_i32())? } }
+        place(fds)?
         accept_signals(mode)
         let _ = Unix.execve(path, argv, envp)?
         std.sys.io(.Invalid, "")

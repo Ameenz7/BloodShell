@@ -38,7 +38,7 @@ Text, whole numbers, `true` and `false`, and lists such as `["a", "b"]`, whose i
 |---|---|
 | `+ - * / %` | numbers; `/` drops the remainder. `+` also joins two texts or two lists |
 | `== !=` | two values of the same kind |
-| `< <= > >=` | numbers |
+| `< <= > >=` | two numbers, or two texts by their bytes; not two texts that are both numbers |
 | `and or not` | true and false; the right side is evaluated only if needed |
 
 Arguments and output are text. `number(args[0]) > 5` compares one as a number; without `number` it is an error.

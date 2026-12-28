@@ -1,0 +1,122 @@
+/// Tables as text for people to read.
+namespace data
+
+/// Columns are not made narrower than this to fit.
+const NARROW: u64 = 8
+
+const GAP: str = "  "
+
+/// How much room there is.
+@derive(Copy)
+pub struct Room { pub width: u64, pub rows: u64 }
+
+/// The table in aligned columns under their names. In a limited `room`, long values are cut, columns
+/// and rows that do not fit are left out, and a last line says so.
+pub fn Table.layout(t: Table, room: Option<Room>) -> str {
+    if t.columns.len() == 0 { return "(empty)\n" }
+    let count = t.rows.len()
+    if room is .Some(r) { count = std.num.min(count, r.rows) }
+    let cells: Vec<Vec<str>> = []
+    let widths: Vec<u64> = []
+    for c in t.columns { widths.push(std.text.str_width(readable(to_text(c)))) }
+    for r in 0..count {
+        let row: Vec<str> = []
+        for c in 0..t.columns.len() {
+            let text = readable(t.rows[r][c].to_bytes() ?? std.bytes.Bytes.new())
+            widths[c] = std.num.max(widths[c], std.text.str_width(text))
+            row.push(text)
+        }
+        cells.push(row)
+    }
+    if room is .Some(r) { fit(mut widths, r.width) }
+
+    let out = ""
+    let names: Vec<str> = []
+    for c in t.columns { names.push(readable(to_text(c))) }
+    // A column's name stands where its values do.
+    let right: Vec<bool> = []
+    for c in 0..widths.len() { right.push(is_numeric(t, c)) }
+    put_row(mut out, names, widths, right)
+    for row in cells { put_row(mut out, row, widths, right) }
+
+    let notes: Vec<str> = []
+    if count < t.rows.len() { notes.push("${t.rows.len() - count} more rows") }
+    if widths.len() < t.columns.len() {
+        notes.push("columns not shown: ${joined(names.slice(widths.len(), names.len()), ", ")}")
+    }
+    if t.rows.len() == 0 { notes.push("no rows") }
+    if notes.len() > 0 { out.push("(${joined(notes, "; ")})\n") }
+    out
+}
+
+/// Makes the widest columns narrower until all fit in `width`, and then drops those at the end.
+fn fit(mut widths: Vec<u64>, width: u64) {
+    loop {
+        let total = (widths.len() - 1) * GAP.len()
+        let widest: u64 = 0
+        for i in 0..widths.len() {
+            total += widths[i]
+            if widths[i] > widths[widest] { widest = i }
+        }
+        if total <= width { return }
+        if widths[widest] > NARROW { widths[widest] = std.num.max(NARROW, widths[widest] - std.num.min(widths[widest], step(widths, widest, total - width))) }
+        else if widths.len() > 1 { widths.truncate(widths.len() - 1) }
+        else { widths[0] = std.num.max(width, 1); return }
+    }
+}
+
+/// How much to take from the widest column at once: down to the next widest, or all that is too much.
+fn step(widths: Vec<u64>, widest: u64, excess: u64) -> u64 {
+    let next: u64 = 0
+    for i in 0..widths.len() { if i != widest { next = std.num.max(next, widths[i]) } }
+    std.num.min(excess, std.num.max(widths[widest] - next, 1))
+}
+
+fn is_numeric(t: Table, c: u64) -> bool {
+    let any = false
+    for row in t.rows {
+        match row[c] { .Number { .. } => any = true, .Empty => {}, _ => return false }
+    }
+    any
+}
+
+fn put_row(mut out: str, cells: Vec<str>, widths: Vec<u64>, right: Vec<bool>) {
+    let line = ""
+    for i in 0..widths.len() {
+        if i > 0 { line.push(GAP) }
+        let text = cut(cells[i], widths[i])
+        let space = " ".repeat(widths[i] - std.text.str_width(text))
+        if right[i] { line.push(space); line.push(text) } else { line.push(text); line.push(space) }
+    }
+    out.push(line.trim_end())
+    out.push("\n")
+}
+
+/// `text` in at most `width` cells of the terminal, ending in `…` if some of it is missing.
+fn cut(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { return text.clone() }
+    let used: u64 = 0
+    let end: u64 = 0
+    while end < text.len() {
+        let next = std.text.next_grapheme(text, end)
+        used += std.text.grapheme_width(text[end..next])
+        if used + 1 > width { break }
+        end = next
+    }
+    "${text[0..end]}…"
+}
+
+/// Without control characters, which could move the cursor or worse.
+fn readable(bytes: std.bytes.Bytes) -> str {
+    let out = std.bytes.Bytes.new()
+    let after: u8 = 0
+    for b in bytes.view_of() {
+        // U+0080 to U+009F are control characters too: C2 80 to C2 9F.
+        let long = after == 0xC2 && b < 0xA0
+        if long { out.truncate(out.len() - 1) }
+        let control = b < 32 || b == 127 || long
+        out.push_byte(if b == '\n' || b == '\t' { ' ' } else if control { '?' } else { b })
+        after = b
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

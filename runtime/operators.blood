@@ -1,52 +1,23 @@
-/// The values of code.
+/// What the operators of code do.
 namespace runtime
 
-pub enum Value {
-    /// Any bytes, since file names and program output need not be UTF-8.
-    Text { bytes: std.bytes.Bytes }
-    Number { value: i64 }
-    Bool { value: bool }
-    List { items: Vec<Value> }
-}
-
-fn to_text(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(s)) }
-
-fn Value.kind(v: Value) -> str {
-    match v { .Text { .. } => "text", .Number { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list" }
-}
-
-/// The value as part of a command or of text. A list has no such form.
-fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
-    match v {
-        .Text { bytes } => .Some(bytes.clone()),
-        .Number { value } => .Some(to_text("$value")),
-        .Bool { value } => .Some(to_text("$value")),
-        .List { .. } => .None,
-    }
-}
-
-/// Whether two values are equal. Those of different kinds are not.
-fn same(a: Value, b: Value) -> bool {
-    match (a, b) {
-        (.Text { bytes: x }, .Text { bytes: y }) => x.view_of() == y.view_of(),
-        (.Number { value: x }, .Number { value: y }) => x == y,
-        (.Bool { value: x }, .Bool { value: y }) => x == y,
-        (.List { items: x }, .List { items: y }) => {
-            if x.len() != y.len() { return false }
-            for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Applies any operator but `and` and `or`. Fails with a message.
-fn apply(op: frontend.Operator, a: Value, b: Value) -> Value fails { ExpandError } {
+fn apply(op: frontend.Operator, a: data.Value, b: data.Value) -> data.Value fails { ExpandError } {
+    if a is .Empty || b is .Empty {
+        // An empty cell equals only empty text, and is neither less nor more than anything.
+        let both = a.is_blank() && b.is_blank()
+        match op {
+            .Equal => return .Bool { value: both },
+            .NotEqual => return .Bool { value: !both },
+            .Less | .LessEqual | .More | .MoreEqual => return .Bool { value: false },
+            _ => {}
+        }
+    }
     match op {
         .Equal | .NotEqual => {
             // Text from outside, such as an argument, is never silently unequal to a number.
             if a.kind() != b.kind() { fail ExpandError { message: "cannot compare ${a.kind()} with ${b.kind()}${hint(a, b)}" } }
-            return .Bool { value: same(a, b) == (op == .Equal) }
+            return .Bool { value: data.same(a, b) == (op == .Equal) }
         }
         .Add => match (a, b) {
             (.Text { bytes: x }, .Text { bytes: y }) => {
@@ -62,6 +33,13 @@ fn apply(op: frontend.Operator, a: Value, b: Value) -> Value fails { ExpandError
             _ => {}
         },
         _ => {}
+    }
+    let ordering = op == .Less || op == .LessEqual || op == .More || op == .MoreEqual
+    if ordering && a is .Text { bytes: x } && b is .Text { bytes: y } {
+        // "10" comes before "9", which is never what is meant.
+        if is_number(x) && is_number(y) { fail ExpandError { message: "both sides are text; compare numbers with `number(...)`" } }
+        let order = x.view_of().cmp(y.view_of())
+        return .Bool { value: match op { .Less => order == .Less, .LessEqual => order != .Greater, .More => order == .Greater, _ => order != .Less } }
     }
     let (x, y) = match (a, b) {
         (.Number { value: x }, .Number { value: y }) => (x, y),
@@ -83,8 +61,13 @@ fn apply(op: frontend.Operator, a: Value, b: Value) -> Value fails { ExpandError
     .Number { value }
 }
 
-fn hint(a: Value, b: Value) -> str {
+fn hint(a: data.Value, b: data.Value) -> str {
     if (a is .Text { .. } && b is .Number { .. }) || (a is .Number { .. } && b is .Text { .. }) {
         "; `number(...)` turns text into a number"
     } else { "" }
+}
+
+fn is_number(text: std.bytes.Bytes) -> bool {
+    let value: Option<i64> = try std.num.parse_i64(shown(text).trim())
+    value is .Some(_)
 }

@@ -1,0 +1,76 @@
+/// The programs that are running, from Linux's `/proc`.
+namespace platform
+
+pub struct Process {
+    pub pid: i64
+    /// The kernel keeps only the first 15 bytes.
+    pub name: str
+    pub user: str
+    /// Whole percent of one processor, on average since it started, as `ps` shows.
+    pub cpu: i64
+    /// Bytes in memory.
+    pub memory: i64
+}
+
+/// Everything that is running, by number.
+pub fn processes() -> Vec<Process> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let users = user_names()
+    // In hundredths of a second, like the times of processes: "4711.08 9000.00" is 471108.
+    let now = number_at(std.text.from_utf8_lossy(std.sys.Fs.read("/proc/uptime")?).replace(".", ""), 0)
+    let pids: Vec<i64> = []
+    for e in std.sys.Fs.list("/proc")? {
+        let pid: Option<i64> = try std.num.parse_i64(e.name)
+        if pid is .Some(n) { pids.push(n) }
+    }
+    pids.sort()
+    let out: Vec<Process> = []
+    for pid in pids {
+        // One that has ended since then is left out.
+        let .Ok(stat) = try std.sys.Fs.read("/proc/$pid/stat") else { continue }
+        let .Ok(status) = try std.sys.Fs.read("/proc/$pid/status") else { continue }
+        if read_process(pid, std.text.from_utf8_lossy(stat), std.text.from_utf8_lossy(status), users, now) is .Some(p) { out.push(p) }
+    }
+    out
+}
+
+/// `stat` is `PID (NAME) STATE ...`, and the name can contain anything, also `) `.
+priv fn read_process(pid: i64, stat: str, status: str, users: Vec<(str, str)>, now: i64) -> Option<Process> {
+    let open = std.text.find_byte_in(stat, 0, stat.len(), '(')
+    let close = stat.len()
+    while close > open && stat.byte(close - 1) != ')' { close -= 1 }
+    if close < open + 2 || close + 1 > stat.len() { return .None }
+    let rest = stat[close..stat.len()].trim().clone()
+    let used = number_at(rest, 11) + number_at(rest, 12)
+    let age = std.num.max(now - number_at(rest, 19), 1)
+    let user = field(status, "Uid:")
+    for u in users { if u.0 == user { user = u.1.clone(); break } }
+    // Kernel threads have no memory of their own.
+    let memory: Option<i64> = try std.num.parse_i64(field(status, "VmRSS:"))
+    .Some(Process { pid, name: stat[open + 1..close - 1].clone(), user, cpu: used * 100 / age, memory: (memory ?? 0) * 1024 })
+}
+
+/// The number in the word at `i`, or 0.
+priv fn number_at(text: str, i: u64) -> i64 {
+    let words = text.split(" ")
+    let n: Option<i64> = if i < words.len() { try std.num.parse_i64(words[i].trim()) } else { .None }
+    n ?? 0
+}
+
+/// The first word after `name` in lines such as `Uid:	1000	1000`.
+priv fn field(status: str, name: str) -> str {
+    for line in status.split("\n") {
+        if line.starts_with(name) { return line[name.len()..line.len()].trim().replace("\t", " ").split(" ")[0].clone() }
+    }
+    ""
+}
+
+/// User numbers with their names. Those that only a network service knows stay numbers.
+priv fn user_names() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let .Ok(text) = try std.sys.Fs.read("/etc/passwd") else { return out }
+    for line in std.text.from_utf8_lossy(text).split("\n") {
+        let parts = line.split(":")
+        if parts.len() > 2 { out.push((parts[2].clone(), parts[0].clone())) }
+    }
+    out
+}

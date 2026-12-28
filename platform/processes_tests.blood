@@ -1,0 +1,18 @@
+namespace platform
+
+test "reading what is running" {
+    provide { std.sys.MemFs } {
+        for dir in ["/proc/7", "/proc/12", "/proc/30", "/proc/sys", "/etc"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write("/etc/passwd", b"root:x:0:0::/:/bin/sh\nsam:x:1000:1000::/home/sam:/bin/sh\n")?
+        std.sys.Fs.write("/proc/uptime", b"100.50 180.00\n")?
+        // Started at 50.50, and has used 25 of the 50 seconds since.
+        std.sys.Fs.write("/proc/12/stat", b"12 (odd) name) S 1 12 12 0 -1 4 1 1 1 1 2000 500 0 0 20 0 1 0 5050 999 9 1\n")?
+        std.sys.Fs.write("/proc/12/status", b"Name:\todd\nUid:\t1000\t0\t0\t0\nVmRSS:\t    2048 kB\n")?
+        std.sys.Fs.write("/proc/7/stat", b"7 (kthread) S 2 0 0 0 -1 4 0 0 0 0 0 0 0 0 20 0 1 0 10 0 0 1\n")?
+        std.sys.Fs.write("/proc/7/status", b"Name:\tkthread\nUid:\t77\t77\n")?
+        // 30 has just ended.
+        let out = ""
+        for p in processes()? { out.push("${p.pid} ${p.name} ${p.user} ${p.cpu} ${p.memory}; ") }
+        std.test.assert_eq("processes", out, "7 kthread 77 0 0; 12 odd) name sam 50 2097152; ")
+    }
+}

@@ -7,9 +7,13 @@ priv fn bin() -> str needs { std.sys.Env } {
 
 /// stdout, then stderr, then the status, of `bsh -c src`.
 priv fn script(src: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command(bin())
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, src)
+    script_in(".", src)?
+}
+
+/// The same in a directory.
+priv fn script_in(dir: str, src: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("env")
+    for a in ["-C", dir.clone(), bin(), "-c", src.clone()] { std.sys.arg(mut cmd, a) }
     let got = std.sys.Process.run_status(cmd)?
     let code = match got.status { .Code(c) => "$c", .Signal(n) => "signal $n", .Unknown => "?" }
     "${got.stdout}${got.stderr}$code"
@@ -459,5 +463,116 @@ export BSH_PROMPT='not reached> '
         let _ = finish(move s, result)
         // Its settings count from the start: nothing was saved.
         assert !std.sys.Fs.exists("${dir.path()}/.local")?
+    }
+}
+
+@tag("integration")
+test "tables in pipelines" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/w/sub")?
+        for f in [("a b", "12345678901"), ("big", "1234567890".repeat(30)), ("empty", ""), (".hidden", "x")] {
+            std.sys.Fs.write("${dir.path()}/w/${f.0}", std.bytes.of_str(f.1))?
+        }
+        std.sys.Fs.write("${dir.path()}/p.json",
+            b"[{\"name\":\"Sam\",\"age\":17,\"ok\":true},{\"name\":\"Ana\",\"age\":40,\"ok\":false},{\"name\":\"Bo\",\"age\":\"40\",\"ok\":true},{\"name\":\"Cy\",\"ok\":true}]")?
+        std.sys.Fs.write("${dir.path()}/s.csv", b"item,total\npen,5\n\"big, box\",40\ncup,\n")?
+        let stop = "bsh: -c:1:1: stopped, because this failed with status"
+        let cases = [
+            // Without a table command `ls` is the program, options and all.
+            ("ls w", "a b\nbig\nempty\nsub\n0"),
+            ("ls -A w | wc -l", "5\n0"),
+            ("ls w | where kind == 'file' | select name size", "name   size\na b      11\nbig     300\nempty     0\n0"),
+            ("ls -a w | where kind == 'file' and size < 5 | select name", ".hidden\nempty\n0"),
+            ("cd w; ls big sub nope | select name kind || echo $$?", "name  kind\nbig   file\nsub   dir\n1\nbsh: ls: nope: No such file or directory\n0"),
+            ("ls -l w | first 1", "bsh: ls: with a table command after it, it takes no options but `-a`, not `-l`\n2"),
+            ("ls w/sub | where size > 1 | select name size", "name  size\n(no rows)\n0"),
+            ("ls w/sub | select name", "0"),
+            // Every comparison, and variables beside columns.
+            ("let n = 17; cat p.json | from json | first 2 | where age == n | select name", "Sam\n0"),
+            ("cat p.json | from json | first 2 | where age != 17 | select name", "Ana\n0"),
+            ("cat p.json | from json | first 2 | where age >= 40 | select name", "Ana\n0"),
+            ("cat p.json | from json | first 2 | where age <= 17 and ok | select name", "Sam\n0"),
+            ("cat p.json | from json | where name > 'B' and name < 'D' | select name", "Bo\nCy\n0"),
+            // Different kinds in one column, and rows that lack it.
+            ("cat p.json | from json | where age > 18", "bsh: -c:1:36: `>` needs two numbers, not text and a number; `number(...)` turns text into a number (in row 3)\n2"),
+            ("cat p.json | from json | where number(age) > 18 | select name", "Ana\nBo\n0"),
+            ("cat p.json | from json | where name == 5", "bsh: -c:1:37: cannot compare text with a number; `number(...)` turns text into a number (in row 1)\n2"),
+            ("cat p.json | from json | where age", "bsh: -c:1:32: `where` needs true or false, not a number (in row 1)\n2"),
+            ("cat p.json | from json | sort-by age", "bsh: `age` cannot be sorted: it has a number, and in row 3 text\n1"),
+            // Names that are not there; code cannot be handled by `||`, but a failed command can.
+            ("if try ls w/sub | where sise > 1 { }; echo no", "bsh: -c:1:25: `sise` is neither a column nor a variable; the columns are: name, kind, size, modified\n2"),
+            ("ls w/sub | select sise || echo $$?", "1\nbsh: there is no column `sise`; there are: name, kind, size, modified\n0"),
+            ("ls w | sort-by; echo no", "bsh: sort-by: expected a column, and then `asc`, `desc` or nothing\n$stop 2\n2"),
+            ("ls w | first -1", "bsh: first: expected a number of rows\n2"),
+            // Formats, and nothing at all.
+            ("from csv < s.csv | sort-by total desc | to json > o; cat o",
+                "[\n  {\"item\": \"big, box\", \"total\": 40},\n  {\"item\": \"pen\", \"total\": 5},\n  {\"item\": \"cup\", \"total\": null}\n]\n0"),
+            ("cat s.csv | from csv | where total > 5 | to csv", "item,total\n\"big, box\",40\n0"),
+            ("echo '[]' | from json | where a > 1 | sort-by b | select c | to csv", "c\n0"),
+            ("cat s.csv | from json || echo $$?", "1\nbsh: from json: line 1 is not valid JSON\n0"),
+            // Text goes to programs, files and `$$(...)` as lines, or not at all.
+            ("ls w | where size == 0 | select name | cat -n | tr -d ' '", "1\tempty\n0"),
+            ("for f in lines($$(ls w | where kind == 'file' | select name)) { echo \"<$$f>\" }", "<a b>\n<big>\n<empty>\n0"),
+            ("ls w | first 2 | select name > o; cat o", "a b\nbig\n0"),
+            ("ls w | select name size | wc -c",
+                "0\nbsh: `wc` reads text, but this is a table with 2 columns (name, size); keep one with `select`, or add `to csv` or `to json`\n1"),
+            ("ls w | select name size > o; echo no",
+                "bsh: only text can go here, but this is a table with 2 columns (name, size); keep one with `select`, or add `to csv` or `to json`\n$stop 1\n1"),
+            ("ls w | select name > o | first 1", "bsh: select: only text can be redirected, and a table goes on to the next command here\n2"),
+            // Both ends of the pipeline behave as with programs.
+            ("seq 100000 | from csv | to csv | head -1", "1\n0"),
+            ("sh -c 'echo a; exit 3' | from csv | select a || echo $$?", "3\n0"),
+            ("ls nope 2>/dev/null | select name || echo $$?", "1\n0"),
+            ("ls w | first 1 | select name & wait", "a b\n0"),
+            // A function called in `where` sees only its argument, and nothing it does remains.
+            ("let k = 0; fn small(n) { set k = k + 1; return n < 100 }; ls w | where small(size) | select name; echo $$k", "a b\nempty\nsub\n0\n0"),
+            ("ps | where pid == 1 | select pid", "1\n0"),
+            ("ps aux | first 1", "bsh: ps: with a table command after it, it lists all processes and takes no options\n2"),
+        ]
+        for c in cases { std.test.assert_eq(c.0, script_in(dir.path(), c.0)?, c.1) }
+    }
+}
+
+priv fn look_at_tables(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    s.expect("/ $$ ")?
+    // Cut to the 101 columns of the terminal.
+    s.type_in("seq 1005 | sed 's/^/12345678901234567890123456789012345678901234567890,x,/;1s/.*/long,b,count/' | from csv\n")?
+    s.expect("long                                                b  count\r\n")?
+    s.expect("(4 more rows)\r\n")?
+    s.expect("/ $$ ")?
+    s.type_in("printf 'a,b\\n%0150d,x\\n' 7 | from csv\n")?
+    s.expect("${"0".repeat(97)}…  x\r\n")?
+    s.expect("/ $$ ")?
+    // Ctrl-C and Ctrl-Z reach it like a program.
+    s.type_in("sh -c 'echo ready >&2; exec sleep 30' | from csv\n")?
+    s.expect("ready\r\n")?
+    s.type_in("\x1a")?
+    s.expect("[1] paused  sh -c")?
+    s.expect("[148] / $$ ")?
+    s.type_in("fg\n")?
+    s.expect("from csv\r\n")?
+    s.type_in("\x03")?
+    s.expect("[130] / $$ ")?
+    // A mistake leaves the prompt, and Tab knows the words.
+    s.type_in("ls | where nope > 1\n")?
+    s.expect("is neither a column nor a variable")?
+    s.expect("[2] / $$ ")?
+    s.type_in("ls /usr | sort-\tname | first 1 | select name\n")?
+    s.expect("\x1b[?2004lname\r\nbin\r\n")?
+    s.expect("/ $$ ")?
+    s.leave()?
+}
+
+@tag("integration")
+@target(os: "linux")
+test "tables at the prompt" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("bsh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = start(dir.path(), "xterm")?
+        let result = try look_at_tables(mut s)
+        let _ = finish(move s, result)
     }
 }

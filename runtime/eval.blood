@@ -11,7 +11,8 @@ const MAX_CALL_DEPTH: u64 = 1500
 
 /// Reports a mistake in code. Unlike a failed command it cannot be caught.
 fn Shell.mistake(mut sh: Shell, at: u64, message: str) -> Halt needs { std.sys.Stdio } {
-    complain("${sh.place(at)}: $message")
+    let row = if sh.row == 0 { "" } else { " (in row ${sh.row})" }
+    complain("${sh.place(at)}: $message$row")
     sh.status = 2
     Halt { flow: .Broken }
 }
@@ -22,7 +23,7 @@ fn Shell.failed(mut sh: Shell, at: u64) -> Flow {
     .Stop
 }
 
-fn eval(mut sh: Shell, e: frontend.Expr) -> Value
+fn eval(mut sh: Shell, e: frontend.Expr) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     sh.depth += 1
     let out = try evaluate(mut sh, e)
@@ -30,7 +31,7 @@ fn eval(mut sh: Shell, e: frontend.Expr) -> Value
     out?
 }
 
-fn evaluate(mut sh: Shell, e: frontend.Expr) -> Value
+fn evaluate(mut sh: Shell, e: frontend.Expr) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     match e {
         .Number { value } => .Number { value },
@@ -47,7 +48,7 @@ fn evaluate(mut sh: Shell, e: frontend.Expr) -> Value
             .None => fail sh.mistake(at, "`$name` is not defined; text needs quotes"),
         },
         .List { items } => {
-            let out: Vec<Value> = []
+            let out: Vec<data.Value> = []
             for i in items { out.push(eval(mut sh, i)?) }
             .List { items: out }
         }
@@ -129,7 +130,7 @@ fn named_list(sh: Shell, e: frontend.Expr) -> Option<(u64, u64, u64)> {
 
 /// `list[index]` without copying the list. None if it has to be evaluated in the general way, which
 /// also reports what is wrong with it.
-fn item(mut sh: Shell, sides: Vec<frontend.Expr>) -> Option<Value>
+fn item(mut sh: Shell, sides: Vec<frontend.Expr>) -> Option<data.Value>
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     let .Number { value: at } = (match sides[1] {
         .Number { .. } | .Name { .. } | .Binary { .. } if is_quiet(sides[1]) && named_list(sh, sides[0]) is .Some(_) => eval(mut sh, sides[1])?,
@@ -173,10 +174,10 @@ fn truth(mut sh: Shell, e: frontend.Expr, at: u64, what: str) -> bool
 }
 
 /// Runs a call and gives what it returned, if anything.
-fn run_call(mut sh: Shell, call: frontend.Call) -> Option<Value>
+fn run_call(mut sh: Shell, call: frontend.Call) -> Option<data.Value>
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     if frontend.is_native(call.name) { return .Some(run_native(mut sh, call)?) }
-    let args: Vec<Value> = []
+    let args: Vec<data.Value> = []
     for a in call.args { args.push(eval(mut sh, a)?) }
     let .Some(f) = sh.function(call.name) else { fail sh.mistake(call.at, "there is no function `${call.name}`") }
     let wanted = sh.functions[f].params.len()
@@ -206,7 +207,7 @@ fn run_call(mut sh: Shell, call: frontend.Call) -> Option<Value>
 fn count(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
 
 /// Runs a function of the language itself.
-fn run_native(mut sh: Shell, call: frontend.Call) -> Value
+fn run_native(mut sh: Shell, call: frontend.Call) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     let name = call.name.clone()
     let wanted: u64 = match name { "contains" | "ends_with" | "starts_with" => 2, _ => 1 }
@@ -217,12 +218,13 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> Value
     if name == "len" && named_list(sh, call.args[0]) is .Some((f, b, i)) {
         if sh.frames[f].blocks[b][i].value is .List { items } { return .Number { value: items.len().to_i64() } }
     }
-    let first = eval(mut sh, call.args[0])?
+    let first = present(eval(mut sh, call.args[0])?, name)
     if wanted == 1 {
         return match (name, first) {
             ("len", .List { items }) => .Number { value: items.len().to_i64() },
             ("len", .Text { bytes }) => .Number { value: std.text.grapheme_count(std.text.from_utf8_lossy(bytes.view_of())).to_i64() },
             ("lines", .Text { bytes }) => lines(bytes),
+            ("number", .Empty) => .Empty,
             ("number", .Number { value }) => .Number { value },
             ("number", .Text { bytes }) => {
                 let shown = std.text.from_utf8_lossy(bytes.view_of())
@@ -235,11 +237,11 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> Value
             (_, v) => fail sh.mistake(call.at, "`$name` does not work on ${v.kind()}"),
         }
     }
-    let second = eval(mut sh, call.args[1])?
+    let second = present(eval(mut sh, call.args[1])?, name)
     match (first, second) {
         (.List { items }, v) if name == "contains" => {
             let found = false
-            for i in items { if same(i, v) { found = true } }
+            for i in items { if data.same(i, v) { found = true } }
             .Bool { value: found }
         }
         (.Text { bytes: a }, .Text { bytes: b }) => {
@@ -255,6 +257,11 @@ fn run_native(mut sh: Shell, call: frontend.Call) -> Value
     }
 }
 
+/// To every function but `number`, an empty cell is empty text.
+fn present(v: data.Value, name: str) -> data.Value {
+    if v is .Empty && name != "number" { .Text { bytes: std.bytes.Bytes.new() } } else { v.clone() }
+}
+
 fn holds(text: [u8], part: [u8]) -> bool {
     if part.len() > text.len() { return false }
     for i in 0..text.len() - part.len() + 1 { if text[i..i + part.len()] == part { return true } }
@@ -262,9 +269,9 @@ fn holds(text: [u8], part: [u8]) -> bool {
 }
 
 /// The lines of `text`, without their line breaks. A break at the end does not start another line.
-fn lines(text: std.bytes.Bytes) -> Value {
+fn lines(text: std.bytes.Bytes) -> data.Value {
     let all = text.view_of()
-    let items: Vec<Value> = []
+    let items: Vec<data.Value> = []
     let from: u64 = 0
     while from < all.len() {
         let to = std.bytes.find_byte(all, from, all.len(), '\n')
@@ -278,7 +285,7 @@ fn lines(text: std.bytes.Bytes) -> Value {
 
 /// The files that match a pattern, sorted; none if nothing matches. In a quoted pattern only what is
 /// written there is live, not the text of variables in it.
-fn files(mut sh: Shell, call: frontend.Call) -> Value
+fn files(mut sh: Shell, call: frontend.Call) -> data.Value
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
     let pattern = Pattern.new()
     match call.args[0] {
@@ -300,7 +307,7 @@ fn files(mut sh: Shell, call: frontend.Call) -> Value
     }
     let found: Vec<std.bytes.Bytes> = []
     find_files(pattern, 0, std.bytes.Bytes.new(), mut found)
-    let items: Vec<Value> = []
+    let items: Vec<data.Value> = []
     for f in found { items.push(.Text { bytes: f.clone() }) }
     .List { items }
 }

@@ -207,6 +207,8 @@ test "values" {
         ("let x = 1 / 0", "bsh: t:1:11: division by zero\n2"),
         ("let x = 9223372036854775807 + 1", "bsh: t:1:29: the result of `+` is too large\n2"),
         ("let x = '5' == 5", "bsh: t:1:13: cannot compare text with a number; `number(...)` turns text into a number\n2"),
+        ("let x = 'a' < 'b' and 'B' < 'a' and '2025-03' <= '2025-03' and not 'a' > 'ab'; echo $$x", "true\n0"),
+        ("let x = '9' < '10'", "bsh: t:1:13: both sides are text; compare numbers with `number(...)`\n2"),
         ("let x = number(' 5\n') == 5 and 'a' != 'b'; echo $$x", "true\n0"),
         ("let x = number('five')", "bsh: t:1:9: `five` is not a whole number\n2"),
         ("let x = false and nope; echo $$x", "false\n0"),

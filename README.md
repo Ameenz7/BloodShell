@@ -40,6 +40,18 @@ Pasted text never runs until you press Enter.
 
 A command that starts with a space is not saved.
 
+## Tables
+
+`ls`, `ps`, JSON and CSV can be filtered by the names of their columns:
+
+```bsh
+ls | where size > 1000000 | sort-by size desc | select name size
+ps | where user == "root" and cpu > 5
+cat people.json | from json | where age >= 18 | to csv > adults.csv
+```
+
+Without such a command after them, `ls` and `ps` are the usual programs. See [pipelines with tables](docs/TABLES.md).
+
 ## Configuration
 
 `~/.config/bsh/config.bsh` is a script that runs before the first prompt. Its variables and functions stay:
@@ -122,7 +134,7 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 
 ## Known limits
 
-- No here-documents, no fractions, and what a function prints can be piped only through `$(...)`.
+- No here-documents, no fractions, no tables in variables, and what a function prints can be piped only through `$(...)`.
 - No aliases: a function is called as `name()`. No way to load another file into the shell, no undo in the editor, and completion does not know the options of programs.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
@@ -131,4 +143,4 @@ This checks, lints, builds into `build/` and runs every test. Without the script
 - A pipeline that opens both ends of one FIFO, such as `echo x > p | cat p`, waits forever. Ctrl-C ends it.
 - Wildcards skip file names that are not UTF-8.
 
-See [writing scripts](docs/SCRIPTING.md), the [grammar](docs/GRAMMAR.md), [ROADMAP](ROADMAP.md), [ARCHITECTURE](ARCHITECTURE.md) and the [Blood API audit](BLOOD_API_AUDIT.md).
+See [writing scripts](docs/SCRIPTING.md), [tables](docs/TABLES.md), the [grammar](docs/GRAMMAR.md), [ROADMAP](ROADMAP.md), [ARCHITECTURE](ARCHITECTURE.md) and the [Blood API audit](BLOOD_API_AUDIT.md).

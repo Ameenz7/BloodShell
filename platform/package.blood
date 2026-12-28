@@ -16,6 +16,7 @@ Package {
             "getpgrp",
             "ioctl",
             "kill",
+            "localtime_r",
             "lseek",
             "memchr",
             "memfd_create",
@@ -33,6 +34,7 @@ Package {
             "tcgetpgrp",
             "tcsetattr",
             "tcsetpgrp",
+            "tzset",
             "waitpid",
             "write",
         ]

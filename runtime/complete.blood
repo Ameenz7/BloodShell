@@ -31,7 +31,10 @@ pub fn complete(sh: Shell, src: [u8], at: u64) -> Completion needs { std.sys.Fs,
     let prefix = text[cut..text.len()]
 
     let names: Vec<str> = []
-    if last.command && cut == 0 { find_commands(sh, prefix, mut names) } else {
+    if last.command && cut == 0 {
+        find_commands(sh, prefix, mut names)
+        if last.piped { for w in frontend.TABLE_WORDS { if w.starts_with(prefix) { names.push(w.clone()) } } }
+    } else {
         find_names(dir, prefix, last.command, mut names)
     }
     names.sort()

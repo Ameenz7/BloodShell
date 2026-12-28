@@ -132,8 +132,9 @@ fn run_background(mut sh: Shell, first: frontend.Step, rest: Vec<frontend.Chaine
     let started = try {
         // In a script it must not take the input of the commands that follow. At a terminal, reading
         // pauses it.
-        let input = if sh.mode == .OwnGroup { -1 } else { held.open(b"/dev/null", .Read)? }
-        if job.copy_shell(input, -1)? {
+        let fds = platform.inherited()
+        if sh.mode != .OwnGroup { fds[0] = held.open(b"/dev/null", .Read)? }
+        if job.copy_shell(fds)? {
             sh.become_copy(is_single(first, rest))
             let _ = run_chain(mut sh, first, rest, at)
             platform.leave(sh.status)

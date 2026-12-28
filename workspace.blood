@@ -1,4 +1,4 @@
 Workspace {
-    members: ["app", "editor", "frontend", "platform", "runtime", "tests"]
+    members: ["app", "data", "editor", "frontend", "platform", "runtime", "tests"]
     toolchain: "0.0.25"
 }

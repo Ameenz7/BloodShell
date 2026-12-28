@@ -32,6 +32,13 @@ pub fn Held.close(move h: Held) needs { Unix } {
     for fd in fds { let _ = Unix.close(fd) }
 }
 
+/// In a copy of the shell: closes all but `needed`. An end of a pipe left open here would keep its
+/// reader waiting.
+pub fn Held.close_except(mut h: Held, needed: Vec<i32>) needs { Unix } {
+    for fd in h.fds { if !needed.contains(fd) { let _ = Unix.close(fd) } }
+    h.fds.clear()
+}
+
 /// Takes over `fd`, moving it to `FIRST_OWN` or above.
 priv fn Held.keep(mut h: Held, fd: i32) -> i32 needs { Unix } fails { std.os.Errno } {
     if fd >= FIRST_OWN { h.fds.push(fd); return fd }
@@ -165,19 +172,34 @@ pub fn Held.scratch(mut h: Held) -> i32 needs { Unix } fails { std.sys.IoError }
     }
 }
 
-/// Everything in the file `fd`.
+/// The file in which a copy of the shell can leave a mark, by writing anything to it.
+pub fn Held.mark(mut h: Held) -> i32 needs { Unix } fails { std.sys.IoError } {
+    if h.fds.len() > 0 { h.fds[0] } else { h.scratch()? }
+}
+
+/// Whether there is something in the file of `mark`.
+pub fn Held.is_marked(h: Held) -> bool needs { Unix } {
+    h.fds.len() > 0 && (read_back(h.fds[0]) ?? std.bytes.Bytes.new()).len() > 0
+}
+
+/// Everything in the file `fd`, from its start.
 pub fn read_back(fd: i32) -> std.bytes.Bytes needs { Unix } fails { std.sys.IoError } {
+    let _ = Unix.lseek(fd, 0, SEEK_SET) catch { std.os.Errno { code } => fail std.sys.io_of(code, "output") }
+    read_all(fd)?
+}
+
+/// Everything from here to the end of `fd`.
+pub fn read_all(fd: i32) -> std.bytes.Bytes needs { Unix } fails { std.sys.IoError } {
     try {
-        let _ = Unix.lseek(fd, 0, SEEK_SET)?
         let out = std.bytes.Bytes.new()
         let buf = Vec.filled<u8>(65536, 0)
         while true {
-            let n = Unix.read(fd, mut buf)?.to_u64()
+            let n = Unix.read(fd, mut buf) catch { std.os.Errno { code } if code == std.os.EINTR => { continue }, _ => ? }
             if n == 0 { break }
-            out.push_bytes(buf.view_of()[0..n])
+            out.push_bytes(buf.view_of()[0..n.to_u64()])
         }
         out
-    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "output") }
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "input") }
 }
 
 priv fn write_all(fd: i32, text: [u8]) needs { Unix } fails { std.os.Errno } {

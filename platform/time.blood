@@ -1,0 +1,26 @@
+/// The clock on the wall.
+namespace platform
+
+/// `time_t`, which C wants the address of.
+@repr(C) @derive(Copy)
+pub struct Seconds { value: i64 }
+
+/// `struct tm` of glibc.
+@repr(C) @derive(Copy)
+pub struct CalendarTime {
+    second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, weekday: i32, yearday: i32, summer: i32, unused: i32
+    offset: i64, zone: u64
+}
+
+/// Seconds since 1970 as `2025-03-02 14:10` in the time zone of this machine. Such texts sort by time.
+pub fn local_time(seconds: i64) -> str needs { Unix } {
+    let t = CalendarTime { second: 0, minute: 0, hour: 0, day: 1, month: 0, year: 70, weekday: 0, yearday: 0, summer: 0, unused: 0, offset: 0, zone: 0 }
+    Unix.tzset()
+    if Unix.localtime(Seconds { value: seconds }, mut t) == 0 { return "?" }
+    let out = "${t.year.to_i64() + 1900}"
+    for part in [("-", t.month + 1), ("-", t.day), (" ", t.hour), (":", t.minute)] {
+        out.push(part.0)
+        std.text.push_u64_pad_start(mut out, part.1.to_u64(), 2, std.text.Char(48))
+    }
+    out
+}

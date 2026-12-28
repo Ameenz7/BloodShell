@@ -95,6 +95,7 @@ fn show_pipeline(p: Pipeline) -> str {
         let c = p.commands[i]
         for e in c.env { out.push("${e.name}=${show_word(e.value)} ") }
         for w in c.words { out.push(show_word(w)) }
+        if c.condition is .Some(e) { out.push(" ${show_expr(e)}") }
         for r in c.redirects { out.push(" ${show_redirect(r)}") }
     }
     out

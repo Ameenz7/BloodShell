@@ -1,0 +1,68 @@
+/// Values: what a variable holds, and a cell of a table.
+namespace data
+
+pub enum Value {
+    /// Any bytes, since file names and program output need not be UTF-8.
+    Text { bytes: std.bytes.Bytes }
+    Number { value: i64 }
+    Bool { value: bool }
+    List { items: Vec<Value> }
+    /// A cell without a value, such as a field that one object of a JSON list lacks.
+    Empty
+    /// JSON that a table can carry but nothing can compute with: a fraction, a list or an object.
+    Json { text: str }
+}
+
+/// Why something cannot be done with data, for the user.
+pub struct Problem { pub message: str }
+
+/// `s` as bytes of its own.
+pub fn to_text(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(s)) }
+
+/// What the value is, to go into a message.
+pub fn Value.kind(v: Value) -> str {
+    match v {
+        .Text { .. } => "text", .Number { .. } => "a number", .Bool { .. } => "true or false", .List { .. } => "a list",
+        .Empty => "an empty cell", .Json { .. } => "a fraction or nested value",
+    }
+}
+
+/// The value as part of a command or of text. A list has no such form.
+pub fn Value.to_bytes(v: Value) -> Option<std.bytes.Bytes> {
+    match v {
+        .Text { bytes } => .Some(bytes.clone()),
+        .Number { value } => .Some(to_text("$value")),
+        .Bool { value } => .Some(to_text("$value")),
+        .List { .. } => .None,
+        .Empty => .Some(std.bytes.Bytes.new()),
+        .Json { text } => .Some(to_text(text)),
+    }
+}
+
+/// Whether it is empty: a cell without a value, or text without characters.
+pub fn Value.is_blank(v: Value) -> bool { match v { .Empty => true, .Text { bytes } => bytes.is_empty(), _ => false } }
+
+/// Whether two values are equal. Those of different kinds are not.
+pub fn same(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Text { bytes: x }, .Text { bytes: y }) => x.view_of() == y.view_of(),
+        (.Number { value: x }, .Number { value: y }) => x == y,
+        (.Bool { value: x }, .Bool { value: y }) => x == y,
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
+            true
+        }
+        (.Empty, .Empty) => true,
+        (.Json { text: x }, .Json { text: y }) => x == y,
+        _ => false,
+    }
+}
+
+/// The number that `text` says, if writing that number gives the same text again. So not `007`, `1.0` or
+/// one that is too large.
+fn whole_number(text: str) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64(text)
+    if n is .Some(n) { if "$n" == text { return .Some(n) } }
+    .None
+}

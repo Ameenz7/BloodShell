@@ -19,6 +19,10 @@ pub struct Shell {
     jobs: Vec<Background> = []
     /// Whether the next program is the last thing this process does.
     replace: bool = false
+    /// The row that `where` is looking at, for messages; 0 for none.
+    row: u64 = 0
+    /// Whether the output is what `$(...)` stands for.
+    captured: bool = false
     /// Whether the configuration is running.
     starting: bool = false
     /// How many blocks and expressions are being evaluated inside each other.
@@ -26,12 +30,12 @@ pub struct Shell {
     /// Where the command failed that is ending the script, until that has been reported.
     stopped: Option<str> = .None
     /// What the function that is ending returns.
-    returned: Option<Value> = .None
+    returned: Option<data.Value> = .None
 }
 
 struct Source { name: str, text: Vec<u8> }
 
-struct Variable { name: str, value: Value }
+struct Variable { name: str, value: data.Value }
 
 /// One list of variables for each open block, innermost last.
 struct Frame { blocks: Vec<Vec<Variable>> }
@@ -57,7 +61,7 @@ pub fn Shell.new(move env: std.sys.EnvMap, mode: platform.Foreground) -> Shell n
 
 /// Makes the script's arguments available as `args`.
 pub fn Shell.set_arguments(mut sh: Shell, args: Vec<std.bytes.Bytes>) {
-    let items: Vec<Value> = []
+    let items: Vec<data.Value> = []
     for a in args { items.push(.Text { bytes: a.clone() }) }
     let _ = sh.declare("args", .List { items })
 }
@@ -92,13 +96,13 @@ fn Shell.find(sh: Shell, name: str) -> Option<(u64, u64, u64)> {
 }
 
 /// The value of a variable, or else of an environment variable.
-fn Shell.value(sh: Shell, name: str) -> Option<Value> {
+fn Shell.value(sh: Shell, name: str) -> Option<data.Value> {
     if sh.find(name) is .Some((f, b, i)) { return .Some(sh.frames[f].blocks[b][i].value.clone()) }
     match sh.env.get_bytes(name) { .Some(bytes) => .Some(.Text { bytes }), .None => .None }
 }
 
 /// Makes a variable. False if the script, or the function that is running, has one of that name.
-fn Shell.declare(mut sh: Shell, name: str, move value: Value) -> bool {
+fn Shell.declare(mut sh: Shell, name: str, move value: data.Value) -> bool {
     if sh.frames.len() == 0 { sh.frames.push(Frame { blocks: [[]] }) }
     let f = sh.frames.len() - 1
     if sh.find(name) is .Some((at, _, _)) { if at == f { return false } }
@@ -108,7 +112,7 @@ fn Shell.declare(mut sh: Shell, name: str, move value: Value) -> bool {
 }
 
 /// Changes a variable that exists. False if there is none.
-fn Shell.assign(mut sh: Shell, name: str, move value: Value) -> bool {
+fn Shell.assign(mut sh: Shell, name: str, move value: data.Value) -> bool {
     let .Some((f, b, i)) = sh.find(name) else { return false }
     sh.frames[f].blocks[b][i].value = value
     true

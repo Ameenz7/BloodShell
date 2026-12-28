@@ -1,0 +1,92 @@
+namespace data
+
+priv fn text(s: str) -> Value { .Text { bytes: to_text(s) } }
+
+priv fn number(n: i64) -> Value { .Number { value: n } }
+
+/// Three people; one has no age.
+priv fn people() -> Table {
+    Table { columns: ["name", "age", "admin"], rows: [
+        [text("Sam"), number(9), .Bool { value: true }],
+        [text("Ána"), .Empty, .Bool { value: false }],
+        [text("Bo"), number(30), .Bool { value: false }],
+        [text("Di"), number(9), .Bool { value: true }],
+    ] }
+}
+
+/// The values of the first column, or what went wrong.
+priv fn names(t: Table) -> str { std.text.from_utf8_lossy((t.lines() catch { Problem { message } => to_text(message) }).view_of()).replace("\n", " ") }
+
+priv fn sorted(move t: Table, by: str, descending: bool) -> str {
+    match try t.sort_by(by, descending) { .Ok(_) => names(t), .Err(e) => e.message }
+}
+
+test "sorting" {
+    assert sorted(people(), "age", false) == "Sam Di Bo Ána "
+    // Equal rows stay in order and empty cells last, also in descending order.
+    assert sorted(people(), "age", true) == "Bo Sam Di Ána "
+    assert sorted(people(), "name", false) == "Bo Di Sam Ána "
+    assert sorted(people(), "admin", true) == "Sam Di Ána Bo "
+    std.test.assert_eq("missing", sorted(people(), "agee", false), "there is no column `agee`; there are: name, age, admin")
+    let mixed = people()
+    mixed.rows[2][1] = text("30")
+    std.test.assert_eq("mixed", sorted(mixed.clone(), "age", false), "`age` cannot be sorted: it has a number, and in row 3 text")
+    mixed.rows[2][1] = .Json { text: "1.5" }
+    std.test.assert_eq("json", sorted(mixed, "age", false), "`age` cannot be sorted: row 3 has a fraction or nested value")
+    assert sorted(Table.new(["a"]), "a", false) == ""
+}
+
+test "choosing columns and rows" {
+    let t = people().select(["admin", "name"])?
+    assert t.columns == ["admin", "name"] && t.rows.len() == 4 && same(t.rows[0][1], text("Sam"))
+    assert (try people().select(["name", "x"])) is .Err(_)
+    t.first(2)
+    assert t.rows.len() == 2
+    t.first(9)
+    assert t.rows.len() == 2
+    t.first(0)
+    assert t.rows.len() == 0 && t.columns.len() == 2
+    // Without rows the columns are still known, unless there never were any.
+    assert (try t.select(["x"])) is .Err(_)
+    assert Table.new([]).select(["x"])?.columns == ["x"]
+}
+
+test "a column as lines" {
+    assert names(people()) == "Sam Ána Bo Di "
+    let t = Table { columns: ["a"], rows: [[text("x")], [text("y\nz")]] }
+    std.test.assert_eq("break", names(t), "`a` has a line break in row 2, so it cannot be passed on as lines; use `to json`")
+}
+
+test "layout" {
+    let t = people()
+    std.test.assert_eq("all", t.layout(.None), "name  age  admin\nSam     9  true\nÁna        false\nBo     30  false\nDi      9  true\n")
+    std.test.assert_eq("rows", t.layout(.Some(Room { width: 80, rows: 1 })), "name  age  admin\nSam     9  true\n(3 more rows)\n")
+    std.test.assert_eq("no rows", Table.new(["a", "b"]).layout(.None), "a  b\n(no rows)\n")
+    std.test.assert_eq("nothing", Table.new([]).layout(.None), "(empty)\n")
+    // The widest column gives way first, wide characters are not split, and control characters are harmless.
+    let wide = Table { columns: ["id", "a", "b"], rows: [[number(1), text("日本日本日本日本"), text("0123456789")], [number(22), text("\x1b[2J\n\u{9b}"), .Empty]] }
+    std.test.assert_eq("cut", wide.layout(.Some(Room { width: 23, rows: 9 })), "id  a         b\n 1  日本日…   01234567…\n22  ?[2J ?\n")
+    std.test.assert_eq("dropped", wide.layout(.Some(Room { width: 13, rows: 9 })), "id  a\n 1  日本日…\n22  ?[2J ?\n(columns not shown: b)\n")
+    std.test.assert_eq("tiny", wide.layout(.Some(Room { width: 1, rows: 1 })), "…\n1\n(1 more rows; columns not shown: a, b)\n")
+}
+
+test "no line is wider than its room" (seed: u64) {
+    let x = seed * 7919 + 1
+    for _ in 0..200 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let width = 8 + (x >> 8) % 60
+        let t = Table.new([])
+        for c in 0..1 + (x >> 4) % 6 { t.columns.push("column $c") }
+        for _ in 0..3 {
+            let row: Vec<Value> = []
+            for _ in t.columns {
+                x = (x * 1103515245 + 12345) % 2147483648
+                row.push(if x % 5 == 0 { .Empty } else { text("a日é ".repeat((x >> 8) % 12)) })
+            }
+            t.rows.push(row)
+        }
+        for line in t.layout(.Some(Room { width, rows: 9 })).split("\n") {
+            assert line.starts_with("(") || std.text.str_width(line) <= width
+        }
+    }
+}

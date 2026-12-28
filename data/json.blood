@@ -1,0 +1,93 @@
+/// Tables from and to JSON: a list of objects, whose keys are the columns.
+namespace data
+
+pub fn from_json(src: [u8]) -> Table fails { Problem } {
+    let whole = std.json.Value.parse_bytes(src) catch {
+        std.json.Bad { at, .. } => {
+            let line: u64 = 1
+            for i in 0..std.num.min(at, src.len()) { if src[i] == '\n' { line += 1 } }
+            fail Problem { message: "from json: line $line is not valid JSON" }
+        }
+    }
+    let t = Table.new([])
+    match whole {
+        .List { items } => { for i in 0..items.len() { t.add_object(items[i], i + 1)? } }
+        // One object is a table of one row.
+        .Object { .. } => t.add_object(whole, 1)?,
+        _ => fail Problem { message: "from json: expected a list of objects, not ${named(whole)}" },
+    }
+    t
+}
+
+fn Table.add_object(mut t: Table, v: std.json.Value, n: u64) fails { Problem } {
+    let .Object { keys, values } = v else {
+        fail Problem { message: "from json: expected a list of objects, but item $n is ${named(v)}" }
+    }
+    let row: Vec<Value> = []
+    for _ in t.columns { row.push(.Empty) }
+    for k in 0..keys.len() {
+        // Objects mostly have the same keys in the same order.
+        let c = if k < t.columns.len() && t.columns[k] == keys[k] { k } else {
+            match t.column(keys[k]) {
+                .Some(i) => i,
+                .None => {
+                    // A new column, which earlier rows do not have.
+                    t.columns.push(keys[k].clone())
+                    for r in 0..t.rows.len() { t.rows[r].push(.Empty) }
+                    row.push(.Empty)
+                    t.columns.len() - 1
+                }
+            }
+        }
+        row[c] = cell(values[k])
+    }
+    t.rows.push(row)
+}
+
+/// What cannot be a value here stays JSON, so that it is not lost on the way to `to json`.
+fn cell(v: std.json.Value) -> Value {
+    match v {
+        .Null => .Empty,
+        .Bool { value } => .Bool { value },
+        .Str { value } => .Text { bytes: to_text(value) },
+        .Number { value } => match whole_number(value.text) {
+            .Some(n) => .Number { value: n },
+            .None => .Json { text: value.text.clone() },
+        },
+        _ => .Json { text: v.encode() },
+    }
+}
+
+fn named(v: std.json.Value) -> str {
+    match v { .Null => "null", .Bool { .. } => "true or false", .Number { .. } => "a number", .Str { .. } => "text", .List { .. } => "a list", .Object { .. } => "an object" }
+}
+
+/// A list with one object on each line. An empty cell is `null`.
+pub fn Table.to_json(t: Table) -> std.bytes.Bytes fails { Problem } {
+    let out = std.bytes.Bytes.new()
+    let keys: Vec<str> = []
+    for c in t.columns { keys.push(std.json.Value.Str { value: c.clone() }.encode()) }
+    out.push_str("[")
+    for r in 0..t.rows.len() {
+        out.push_str(if r == 0 { "\n  {" } else { ",\n  {" })
+        for c in 0..keys.len() {
+            if c > 0 { out.push_str(", ") }
+            out.push_str(keys[c])
+            out.push_str(": ")
+            match t.rows[r][c] {
+                .Empty => out.push_str("null"),
+                .Json { text } => out.push_str(text),
+                .Text { bytes } => {
+                    let .Ok(text) = try bytes.to_str() else {
+                        fail Problem { message: "to json: `${t.columns[c]}` is not UTF-8 text in row ${r + 1}" }
+                    }
+                    out.push_str(std.json.Value.Str { value: text }.encode())
+                }
+                v => out.push_bytes((v.to_bytes() ?? std.bytes.Bytes.new()).view_of()),
+            }
+        }
+        out.push_str("}")
+    }
+    out.push_str(if t.rows.len() == 0 { "]\n" } else { "\n]\n" })
+    out
+}

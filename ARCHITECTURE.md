@@ -7,6 +7,7 @@ What exists today, then the decisions that shape what comes next.
 | Package | Holds | Host access |
 |---|---|---|
 | `app` | the `bsh` command line and prompt (`namespace bsh`) | `Env`, `Fs`, `Stdio`; provides `platform.Unix` |
+| `data` | values and tables: sorting, choosing columns, CSV, JSON, layout as text | none (`caps: []`) |
 | `editor` | the line being typed: keys, history, search, drawing | none used; `terminal` makes it declare `Env` and `ffi` |
 | `frontend` | lexer, parser, syntax tree, and what an editor asks about unfinished source | none (`caps: []`) |
 | `platform` | programs, pipes, redirect files, `PATH` lookup, the terminal, the current directory | `ffi` |
@@ -54,6 +55,16 @@ the list in `runtime/jobs.blood`. Jobs are reported only before a prompt, never 
 
 **The configuration is an ordinary script** run by the interactive shell, before it reads any setting. Nothing in it can
 keep the prompt from appearing, as that may be the only way to repair it. Scripts never run it.
+
+**Tables are values like any other.** A cell has the same type, `data.Value`, as a variable. `data` knows nothing of terminals, files,
+processes or pipelines; its layout gets a width and gives text. So a table can later become a kind of `Value`, and
+the steps in `runtime/tables.blood`, which take one table and give the next, can run without a pipeline.
+
+**The parser decides what works on tables**, in `frontend/tables.blood`. So `cat x | where a > 1` is refused before anything
+runs, and a pipeline without table commands takes the same path as before.
+
+**Table commands next to each other run together in one copy of the shell.** To the rest of the pipeline that is a
+program: it waits for its input while other programs run, and Ctrl-C, Ctrl-Z, `&` and `head` closing the pipe need nothing special.
 
 **Programs are started with `fork` and `execve`.** `posix_spawn` returns only when the program is running,
 so a Ctrl-Z that stopped the new process earlier hung the shell for good. `bsh` has one thread, so

@@ -63,6 +63,8 @@ pub struct Command {
     pub env: Vec<EnvSet>
     pub words: Vec<Word>
     pub redirects: Vec<Redirect>
+    /// What follows `where`, which is code.
+    pub condition: Option<Expr>
     pub at: u64
 }
 

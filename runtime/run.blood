@@ -212,7 +212,10 @@ fn capture(mut sh: Shell, script: frontend.Script) -> std.bytes.Bytes
         let fd = held.scratch()?
         // Says that a mistake in code ended the copy, which its status alone cannot.
         let broken = held.scratch()?
-        if job.copy_shell(-1, fd)? {
+        let fds = platform.inherited()
+        fds[1] = fd
+        if job.copy_shell(fds)? {
+            sh.captured = true
             let single = false
             if script.statements.len() == 1 && script.statements[0] is .Chain { first, rest, .. } { single = is_single(first, rest) }
             sh.become_copy(single)

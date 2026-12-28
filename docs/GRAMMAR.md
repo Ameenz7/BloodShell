@@ -10,11 +10,11 @@ At the start of a statement:
 2. A name directly followed by `(` is a call: `deploy(app)`.
 3. Anything else is a command: `git status`. Quote a word to force this: `"if" x`.
 
-After a `|`, `where` will read its arguments as an expression, so `>` compares **(later)**. Everywhere
-else in a command `>` redirects. As the first command, `where` is an ordinary program (Windows has one).
+After a `|`, `where` reads code up to the next command, so `>` compares there. Everywhere else in a command `>`
+redirects. As the first command, `where` is an ordinary program (Windows has one).
 
-A name that is both native and a program, such as `sort`, will mean the native command only when its
-input is structured **(later)**. The parser doesn't decide this; the runtime does.
+The other words for [tables](TABLES.md), `select sort-by first from to`, are ordinary commands to the parser. It only checks
+that text and tables do not meet. `ls` and `ps` give a table if a command that takes one follows.
 
 ## Statements
 
@@ -56,7 +56,7 @@ From loosest to tightest: `or`; `and`; `not`; `== != < <= > >=`; `+ -`; `* / %`.
 
 ```text
 pipeline  = command { "|" command }
-command   = { NAME=word } word { word | redirect }
+command   = { NAME=word } word { word | redirect } | "where" expr
 redirect  = [digit] ( "<" | ">" | ">>" ) word
           | [digit] ( ">&" | "<&" ) digit
           | ( "&>" | "&>>" ) word

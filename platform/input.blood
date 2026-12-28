@@ -22,10 +22,10 @@ pub fn set_editing_modes(normal: std.sys.TtyMode) needs { Unix } {
     set_terminal_modes(m)
 }
 
-/// Columns and rows; 80 by 24 if the terminal does not say.
-pub fn terminal_size() -> (u64, u64) needs { Unix } {
+/// Columns and rows of the terminal at `fd`; 80 by 24 if it does not say.
+pub fn terminal_size(fd: i32 = 0) -> (u64, u64) needs { Unix } {
     let size = WindowSize { rows: 0, cols: 0, width: 0, height: 0 }
-    let _ = Unix.ioctl(0, TIOCGWINSZ, mut size) ?? 0
+    let _ = Unix.ioctl(fd, TIOCGWINSZ, mut size) ?? 0
     (if size.cols == 0 { 80 } else { size.cols.to_u64() }, if size.rows == 0 { 24 } else { size.rows.to_u64() })
 }
 

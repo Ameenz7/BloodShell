@@ -1,0 +1,82 @@
+/// Which commands of a pipeline work on tables. This is known from the source alone, so that a
+/// pipeline that cannot work is refused before anything runs.
+namespace frontend
+
+@derive(Copy, Eq)
+pub enum Role {
+    /// An ordinary command, which reads and writes text.
+    Text
+    /// Makes a table: `ls` and `ps`, which are ordinary programs unless a table is wanted next.
+    Source
+    /// Reads text and makes a table: `from`.
+    Read
+    /// Takes a table and gives one.
+    Change
+    /// Takes a table and writes text: `to`.
+    Write
+}
+
+/// The commands for tables. They have this meaning only after a `|` and only unquoted.
+pub const TABLE_WORDS: [str; 6] = ["first", "from", "select", "sort-by", "to", "where"]
+
+fn is_table_word(text: str) -> bool {
+    for w in TABLE_WORDS { if w == text { return true } }
+    false
+}
+
+/// A word written plainly, or nothing.
+fn plain_text(w: Word) -> str { std.text.from_utf8_lossy(plain(w) ?? []) }
+
+/// The name of a command, or nothing if it is not written plainly.
+pub fn plain_name(c: Command) -> str { plain_text(c.words[0]) }
+
+pub fn role(commands: Vec<Command>, i: u64) -> Role {
+    match plain_name(commands[i]) {
+        "where" | "select" | "sort-by" | "first" if i > 0 => .Change,
+        "to" if i > 0 => .Write,
+        "from" if i > 0 || wants_table(commands, i + 1) => .Read,
+        "ls" | "ps" if wants_table(commands, i + 1) => .Source,
+        _ => .Text,
+    }
+}
+
+/// Whether the command at `i` takes a table.
+fn wants_table(commands: Vec<Command>, i: u64) -> bool {
+    if i >= commands.len() { return false }
+    match plain_name(commands[i]) { "where" | "select" | "sort-by" | "first" | "to" => true, _ => false }
+}
+
+/// How many commands from `i` on hand a table from one to the next. 0 for an ordinary command.
+pub fn table_run(commands: Vec<Command>, i: u64) -> u64 {
+    if !(role(commands, i) is .Source | .Read) { return 0 }
+    let n: u64 = 1
+    while i + n < commands.len() {
+        match role(commands, i + n) {
+            .Change => n += 1,
+            .Write => return n + 1,
+            _ => break,
+        }
+    }
+    n
+}
+
+pub fn Role.makes_table(r: Role) -> bool { r == .Source || r == .Read || r == .Change }
+
+/// Refuses a pipeline in which text meets a command for tables, or the other way round.
+fn check_tables(commands: Vec<Command>) fails { ParseError } {
+    for i in 1..commands.len() {
+        let name = plain_name(commands[i])
+        let before = role(commands, i - 1)
+        let previous = plain_name(commands[i - 1])
+        let what = if previous.is_empty() { "the command before it" } else { "`$previous`" }
+        match role(commands, i) {
+            .Change | .Write => if !before.makes_table() {
+                fail .Syntax { at: commands[i].at, message: "`$name` needs a table, but $what gives text; put `from json` or `from csv` between them" }
+            },
+            .Read => if before.makes_table() {
+                fail .Syntax { at: commands[i].at, message: "`from` reads text, but $what gives a table already" }
+            },
+            _ => {}
+        }
+    }
+}

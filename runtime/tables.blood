@@ -1,0 +1,247 @@
+/// Commands that work on tables. Those next to each other in a pipeline run together in one copy of the
+/// shell, which to the rest of the pipeline is a program like any other.
+namespace runtime
+
+/// One command for tables, with its arguments checked.
+enum Operation {
+    List { paths: Vec<std.bytes.Bytes>, hidden: bool }
+    Processes
+    From { format: Format }
+    Where { condition: frontend.Expr }
+    Select { columns: Vec<str> }
+    Sort { column: str, descending: bool }
+    First { count: u64 }
+    To { format: Format }
+}
+
+@derive(Copy, Eq)
+enum Format { Csv, Json }
+
+/// `errors` is the descriptor for its messages.
+struct TableStep { operation: Operation, errors: i32 }
+
+/// Where a table goes that no command turns into text.
+enum Destination {
+    /// To be read by the user.
+    Screen
+    /// To a file or into `$(...)`.
+    Text
+    /// To a program.
+    Program { name: str }
+}
+
+/// How many rows a terminal gets. More would push everything else out of sight.
+const SHOWN_ROWS: u64 = 1000
+
+/// Reads the arguments of a command for tables; `args[0]` is its name.
+fn table_operation(c: frontend.Command, args: Vec<std.bytes.Bytes>) -> Operation fails { ExpandError } {
+    let name = shown(args[0])
+    if c.condition is .Some(condition) { return .Where { condition: condition.clone() } }
+    match name {
+        "ls" => {
+            let paths: Vec<std.bytes.Bytes> = []
+            let hidden = false
+            for i in 1..args.len() {
+                if shown(args[i]) == "-a" { hidden = true }
+                else if shown(args[i]).starts_with("-") {
+                    fail ExpandError { message: "ls: with a table command after it, it takes no options but `-a`, not `${shown(args[i])}`" }
+                } else { paths.push(args[i].clone()) }
+            }
+            .List { paths, hidden }
+        }
+        "ps" => {
+            if args.len() > 1 { fail ExpandError { message: "ps: with a table command after it, it lists all processes and takes no options" } }
+            .Processes
+        }
+        "select" => {
+            let columns: Vec<str> = []
+            for i in 1..args.len() {
+                let column = shown(args[i])
+                if columns.contains(column) { fail ExpandError { message: "select: `$column` is there twice" } }
+                columns.push(column)
+            }
+            if columns.len() == 0 { fail ExpandError { message: "select: expected the names of columns" } }
+            .Select { columns }
+        }
+        "sort-by" => {
+            let order = if args.len() == 3 { shown(args[2]) } else { "asc" }
+            if args.len() < 2 || args.len() > 3 || (order != "asc" && order != "desc") {
+                fail ExpandError { message: "sort-by: expected a column, and then `asc`, `desc` or nothing" }
+            }
+            .Sort { column: shown(args[1]), descending: order == "desc" }
+        }
+        "first" => {
+            let count: Option<u64> = if args.len() == 2 { try std.num.parse_u64(shown(args[1])) } else { .None }
+            let .Some(count) = count else { fail ExpandError { message: "first: expected a number of rows" } }
+            .First { count }
+        }
+        "from" | "to" => {
+            let format: Format = match if args.len() == 2 { shown(args[1]) } else { "" } {
+                "csv" => .Csv,
+                "json" => .Json,
+                _ => fail ExpandError { message: "$name: expected `csv` or `json`" },
+            }
+            if name == "from" { .From { format } } else { .To { format } }
+        }
+        _ => fail ExpandError { message: "$name: not supported yet" },
+    }
+}
+
+/// Prepares the command at `i` as part of a run of commands for tables. `first` and `last` say whether it is
+/// at an end of the run.
+priv fn prepare_table_step(mut sh: Shell, c: frontend.Command, first: bool, last: bool, mut w: Wiring, mut held: platform.Held) -> Prepared
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let (input, output) = (w.fds[0], w.fds[1])
+    let ready = open_command(mut sh, c, mut w, mut held)
+    let .Ready { args } = ready else { return ready }
+    let checked = try {
+        if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before a table command is not supported" } }
+        if (!last && w.fds[1] != output) || (!first && w.fds[0] != input) {
+            fail ExpandError { message: "${shown(args[0])}: only text can be redirected, and a table goes on to the next command here" }
+        }
+        table_operation(c, args)?
+    }
+    match checked {
+        .Ok(operation) => {
+            // A message cannot go into a table.
+            let errors = if w.fds[2] != NEXT { w.fds[2] } else if last { 1 } else { 2 }
+            .Step { step: TableStep { operation, errors } }
+        }
+        .Err(e) => { w.complain(e.message); .Failed { status: 2 } }
+    }
+}
+
+/// Runs a run of steps on a table and gives the exit status. This is the body of a process.
+fn run_table_steps(mut sh: Shell, steps: Vec<TableStep>, to: Destination, broken: i32) -> u8
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let errors: i32 = 2
+    try {
+        let status: u8 = 0
+        let table = data.Table.new([])
+        for s in steps {
+            errors = s.errors
+            match s.operation {
+                .List { paths, hidden } => {
+                    let found = list_files(paths, hidden)
+                    for p in found.problems { tell(errors, "ls: $p"); status = 1 }
+                    table = found.table
+                }
+                .Processes => table = list_processes()?,
+                .From { format } => {
+                    let text = platform.read_all(0)?
+                    table = if format == .Csv { data.from_csv(text)? } else { data.from_json(text)? }
+                }
+                .Where { condition } => keep_rows(mut sh, mut table, condition)?,
+                .Select { columns } => table = table.select(columns)?,
+                .Sort { column, descending } => table.sort_by(column, descending)?,
+                .First { count } => table.first(count),
+                // Always the last step.
+                .To { format } => {
+                    platform.write_to(1, (if format == .Csv { table.to_csv() } else { table.to_json()? }).view_of())?
+                    return status
+                }
+            }
+        }
+        let out = table_text(table, to)?
+        platform.write_to(1, out.view_of())?
+        status
+    } catch {
+        data.Problem { message } => { tell(errors, message); 1 }
+        Halt { flow } => {
+            if flow == .Broken { platform.write_to(broken, b"!") ?? () }
+            sh.status
+        }
+        std.sys.IoError { kind, path } => {
+            // The reader has enough, as in `ls | select name | head -1`. A program would be ended by SIGPIPE.
+            if kind is .BrokenPipe { 141 } else { tell(errors, "$path: ${kind.message()}"); 1 }
+        }
+    }
+}
+
+fn tell(fd: i32, text: str) needs { platform.Unix } { platform.write_to(fd, std.bytes.of_str("bsh: $text\n")) ?? () }
+
+/// A table as text, if no command has said what kind of text.
+fn table_text(t: data.Table, to: Destination) -> std.bytes.Bytes
+    needs { platform.Unix, std.sys.Stdio } fails { data.Problem } {
+    match to {
+        .Screen => {
+            if std.sys.Stdio.is_tty(1) {
+                let (cols, _) = platform.terminal_size(1)
+                return data.to_text(t.layout(.Some(data.Room { width: cols, rows: SHOWN_ROWS })))
+            }
+            if t.columns.len() > 1 { return data.to_text(t.layout(.None)) }
+        }
+        _ => {}
+    }
+    if t.columns.len() < 2 { return t.lines()? }
+    let reader = match to {
+        .Program { name } => if name.is_empty() { "the next command reads text" } else { "`$name` reads text" },
+        _ => "only text can go here",
+    }
+    fail data.Problem {
+        message: "$reader, but this is a table with ${t.columns.len()} columns (${data.joined(t.columns, ", ")}); keep one with `select`, or add `to csv` or `to json`",
+    }
+}
+
+/// Keeps the rows for which `condition` is true. In it the columns are variables, which hide others of
+/// the same name.
+fn keep_rows(mut sh: Shell, mut t: data.Table, condition: frontend.Expr)
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } fails { Halt } {
+    if t.is_blank() { return }
+    let used: Vec<u64> = []
+    // Before the first row, so that a wrong name is found in an empty table too.
+    find_columns(mut sh, t, condition, mut used)?
+    let rows = std.mem.replace(mut t.rows, [])
+    sh.enter_block()
+    let f = sh.frames.len() - 1
+    let b = sh.frames[f].blocks.len() - 1
+    for c in used { sh.frames[f].blocks[b].push(Variable { name: t.columns[c].clone(), value: .Empty }) }
+    for r in 0..rows.len() {
+        sh.row = r + 1
+        for u in 0..used.len() { sh.frames[f].blocks[b][u].value = rows[r][used[u]].clone() }
+        if truth(mut sh, condition, condition_at(condition), "`where`")? { t.rows.push(std.mem.replace(mut rows[r], [])) }
+    }
+    sh.row = 0
+    sh.leave_block()
+}
+
+/// Adds the columns that `e` uses to `out`. A name that is neither a column nor a variable is a mistake.
+fn find_columns(mut sh: Shell, t: data.Table, e: frontend.Expr, mut out: Vec<u64>) needs { std.sys.Stdio } fails { Halt } {
+    match e {
+        .Number { .. } | .Bool { .. } => {}
+        .Name { name, at } => match t.column(name) {
+            .Some(c) => if !out.contains(c) { out.push(c) },
+            .None => if sh.value(name) is .None {
+                fail sh.mistake(at, "`$name` is neither a column nor a variable; the columns are: ${data.joined(t.columns, ", ")}")
+            },
+        },
+        .Text { word } | .Output { word } => {
+            for p in word.parts {
+                match p {
+                    .Var { name, .. } => if t.column(name) is .Some(c) { if !out.contains(c) { out.push(c) } },
+                    .Output { .. } => use_all(t, mut out),
+                    _ => {}
+                }
+            }
+        }
+        // Commands can use any variable.
+        .Try { .. } => use_all(t, mut out),
+        .List { items } => { for i in items { find_columns(mut sh, t, i, mut out)? } }
+        .Call { call } => { for a in call.args { find_columns(mut sh, t, a, mut out)? } }
+        .Index { sides, .. } | .Binary { sides, .. } => { for s in sides { find_columns(mut sh, t, s, mut out)? } }
+        .Not { of, .. } | .Negative { of, .. } => find_columns(mut sh, t, of[0], mut out)?,
+    }
+}
+
+fn use_all(t: data.Table, mut out: Vec<u64>) {
+    for c in 0..t.columns.len() { if !out.contains(c) { out.push(c) } }
+}
+
+fn condition_at(e: frontend.Expr) -> u64 {
+    match e {
+        .Name { at, .. } | .Index { at, .. } | .Not { at, .. } | .Negative { at, .. } | .Binary { at, .. } => at,
+        .Text { word } | .Output { word } => word.at,
+        .Call { call } => call.at,
+        _ => 0,
+    }
+}

@@ -30,6 +30,8 @@ struct Walk {
     /// Whether the next word names a command, and whether it is the file of a redirect.
     command: bool = true
     target: bool = false
+    /// Whether that command is after a `|`, where the words for tables are special.
+    piped: bool = false
     blocks: u64 = 0
     before_block: bool = false
     /// Open brackets in code, and whether only a call's arguments are code.
@@ -39,7 +41,7 @@ struct Walk {
 
 fn Walk.mark(mut w: Walk, from: u64, kind: MarkKind) { w.marks.push(Mark { from, to: w.cur.pos, kind }) }
 
-fn Walk.new_statement(mut w: Walk) { w.code = false; w.command = true; w.target = false; w.brackets = 0; w.call = false }
+fn Walk.new_statement(mut w: Walk) { w.code = false; w.command = true; w.target = false; w.piped = false; w.brackets = 0; w.call = false }
 
 fn Walk.open_block(mut w: Walk) { w.new_statement(); w.blocks += 1; w.before_block = false }
 
@@ -77,7 +79,8 @@ fn Walk.code_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
             }
             '{' => w.open_block(),
             '}' => { w.cur.pos = at; w.new_statement() }
-            ';' => w.new_statement(),
+            ';' | '&' => w.new_statement(),
+            '|' => { w.mark(at, .Operator); w.new_statement(); w.piped = true }
             _ => {}
         },
     }
@@ -91,9 +94,10 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
     let tok = next_token(src, mut w.cur, mut at)?
     let comment = w.comment(src, before, at)
     let names_command = w.command && !w.target
+    let pipe = tok is .Pipe
     match tok {
         .End => {
-            if !comment { w.last = .Some(LastWord { word: Word { parts: [], at }, quote: 0, command: names_command }) }
+            if !comment { w.last = .Some(LastWord { word: Word { parts: [], at }, quote: 0, command: names_command, piped: w.piped }) }
             return false
         }
         .Newline => w.new_statement(),
@@ -111,6 +115,10 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
                 w.code = special != "break" && special != "continue"
                 w.command = false
                 w.before_block = special != "let" && special != "set" && special != "return"
+            } else if names_command && w.piped && is_table_word(plain_text(word)) && w.cur.pos < src.len() {
+                w.mark(at, .Keyword)
+                w.code = plain_text(word) == "where"
+                w.command = false
             } else if names_command && is_name(word) && peek(src, w.cur.pos) == '(' {
                 w.mark(at, .Keyword)
                 w.code = true
@@ -123,12 +131,12 @@ fn Walk.command_token(mut w: Walk, src: [u8]) -> bool fails { ParseError } {
                     mark_word(src, at, w.cur.pos, mut w.marks)
                 }
                 w.target = false
-                if w.cur.pos == src.len() { w.last = .Some(LastWord { word, quote: 0, command: names_command }); return false }
+                if w.cur.pos == src.len() { w.last = .Some(LastWord { word, quote: 0, command: names_command, piped: w.piped }); return false }
             }
         }
         .Redirect { .. } => { w.mark(at, .Operator); w.target = true }
         .Close if w.brackets > 0 => { w.brackets -= 1; w.code = true }
-        _ => { w.mark(at, .Operator); w.command = true; w.target = false }
+        _ => { w.mark(at, .Operator); w.command = true; w.target = false; w.piped = pipe }
     }
     true
 }
@@ -176,6 +184,8 @@ pub struct LastWord {
     pub quote: u8
     /// Whether it names a command, not an argument or a file.
     pub command: bool
+    /// Whether that command is after a `|`.
+    pub piped: bool
 }
 
 /// The word being typed at the end of `src`. None where there is no word, as in a comment, or
@@ -194,7 +204,7 @@ pub fn last_word(src: [u8]) -> Option<LastWord> {
             let again = Walk {}
             if (try again.run(closed.view_of())) is .Err(_) { return .None }
             let .Some(last) = again.last else { return .None }
-            .Some(LastWord { word: last.word, quote, command: last.command })
+            .Some(LastWord { word: last.word, quote, command: last.command, piped: last.piped })
         }
     }
 }

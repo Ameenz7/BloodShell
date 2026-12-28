@@ -14,11 +14,24 @@ const PREVIOUS: i32 = -3
 enum Stage {
     /// A program to start.
     Program { program: platform.Program }
+    /// Commands for tables, which run together in a copy of the shell.
+    Tables { steps: Vec<TableStep>, to: Destination }
     /// Finished inside the shell: a built-in, or a command that failed before it started.
     Done { status: u8, flow: Flow }
     /// Ctrl-C was pressed.
     Interrupted
     /// A mistake in code, already reported.
+    Broken
+}
+
+/// What became of a command before it ran.
+enum Prepared {
+    /// Its words are expanded and its redirects applied.
+    Ready { args: Vec<std.bytes.Bytes> }
+    Step { step: TableStep }
+    /// It failed, which has been reported.
+    Failed { status: u8 }
+    Interrupted
     Broken
 }
 
@@ -41,6 +54,13 @@ fn Wiring.complain(mut w: Wiring, text: str) needs { platform.Unix, std.sys.Stdi
     // If its stderr cannot be written to, the shell's own is the only place left.
     let sent = try w.send(2, std.bytes.of_str("bsh: $text\n"))
     if sent is .Err(_) { complain(text) }
+}
+
+/// Makes the pipe to the next command and gives the end that it reads.
+fn Wiring.connect(mut w: Wiring, mut held: platform.Held) -> i32 needs { platform.Unix } fails { std.sys.IoError } {
+    let (read, write) = held.pipe()?
+    for n in 0..platform.NAMED { if w.fds[n] == NEXT { w.fds[n] = write } }
+    read
 }
 
 /// Applies redirects from left to right.
@@ -86,10 +106,9 @@ fn expand_words(mut sh: Shell, words: Vec<frontend.Word>) -> Vec<std.bytes.Bytes
     args
 }
 
-/// Expands a command, applies its redirects, and runs it if it is a built-in.
-fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut held: platform.Held) -> Stage
+/// Expands a command and applies its redirects.
+fn open_command(mut sh: Shell, c: frontend.Command, mut w: Wiring, mut held: platform.Held) -> Prepared
     needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
-    let status: u8 = 1
     try {
         // Wildcards must not see files that the redirects create, but a problem with them is
         // reported afterwards, so that `2>file` catches it.
@@ -98,8 +117,7 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
         let args = expand_words(mut sh, c.words) catch {
             ExpandError { message } => { problem = .Some(ExpandError { message }); [] }
             Cut { flow } => {
-                if flow == .Abandon { return .Interrupted }
-                if flow == .Broken { return .Broken }
+                if flow != .Stop { fail Cut { flow } }
                 cut = true
                 []
             }
@@ -107,7 +125,30 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
         let failed = sh.status
         w.redirect(mut sh, c.redirects, mut held)?
         if problem is .Some(e) { fail e }
-        if cut { return .Done { status: failed, flow: .Continue } }
+        if cut { .Failed { status: failed } } else { .Ready { args } }
+    } catch {
+        ExpandError { message } => { w.complain(message); .Failed { status: 1 } }
+        Cut { flow } => cut_off(sh, flow),
+        std.sys.IoError { kind, path } => {
+            if kind.is_interrupted() { return .Interrupted }
+            w.complain("$path: ${kind.message()}")
+            .Failed { status: 1 }
+        }
+    }
+}
+
+/// What a `$(...)` that did not work means for its command.
+fn cut_off(sh: Shell, flow: Flow) -> Prepared {
+    match flow { .Abandon => .Interrupted, .Broken => .Broken, _ => .Failed { status: sh.status } }
+}
+
+/// Prepares an ordinary command, and runs it if it is a built-in.
+fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut held: platform.Held) -> Stage
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let ready = open_command(mut sh, c, mut w, mut held)
+    let .Ready { args } = ready else { return ready.stage() }
+    let status: u8 = 1
+    try {
         let name = shown(args[0])
         if is_builtin(name) || (name == "kill" && names_job(args)) {
             if c.env.len() > 0 { fail ExpandError { message: "`NAME=value` before the built-in `$name` is not supported" } }
@@ -129,14 +170,10 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
         // The `PATH` that the program itself will see.
         let dirs = env.get_bytes("PATH") ?? std.bytes.Bytes.new()
         let path = platform.find_program(args[0].view_of(), dirs.view_of())?
-        return .Program { program: platform.Program { path, argv: args, env, fds: w.fds } }
+        return .Program { program: platform.Program { path, argv: args.clone(), env, fds: w.fds } }
     } catch {
         ExpandError { message } => { w.complain(message); status = 1 }
-        Cut { flow } => {
-            if flow == .Abandon { return .Interrupted }
-            if flow == .Broken { return .Broken }
-            status = sh.status
-        }
+        Cut { flow } => return cut_off(sh, flow).stage(),
         std.Malformed { .. } => { w.complain("a value contains a NUL byte"); status = 1 }
         std.sys.IoError { kind, path } => {
             if kind.is_interrupted() { return .Interrupted }
@@ -148,24 +185,66 @@ fn prepare(mut sh: Shell, c: frontend.Command, piped: bool, mut w: Wiring, mut h
     .Done { status, flow: .Continue }
 }
 
+/// The stage for a command that will not run.
+fn Prepared.stage(p: Prepared) -> Stage {
+    match p {
+        .Failed { status } => .Done { status, flow: .Continue },
+        .Interrupted => .Interrupted,
+        _ => .Broken,
+    }
+}
+
+/// Prepares the commands for tables from `i` on. `ends` is where the next other command is, or the end, and
+/// `w` becomes the wiring of them all together.
+fn prepare_tables(mut sh: Shell, commands: Vec<frontend.Command>, i: u64, ends: u64, mut w: Wiring, mut held: platform.Held) -> Stage
+    needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
+    let steps: Vec<TableStep> = []
+    let output: i32 = 1
+    for k in i..ends {
+        let own = Wiring { fds: w.fds, to_next: std.bytes.Bytes.new() }
+        if k > i { own.fds[0] = PREVIOUS }
+        own.fds[1] = if k + 1 < commands.len() { NEXT } else { 1 }
+        let done = prepare_table_step(mut sh, commands[k], k == i, k + 1 == ends, mut own, mut held)
+        if k == i { w.fds[0] = own.fds[0] }
+        output = own.fds[1]
+        match done {
+            .Step { step } => steps.push(step),
+            other => { w.to_next = std.mem.replace(mut own.to_next, std.bytes.Bytes.new()); return other.stage() }
+        }
+    }
+    w.fds[1] = output
+    let to: Destination = if ends < commands.len() {
+        .Program { name: frontend.plain_name(commands[ends]) }
+    } else if output == 1 && !sh.captured { .Screen } else { .Text }
+    .Tables { steps, to }
+}
+
 /// Runs `p`, waits for it and sets `$?`.
 pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     let last = p.commands.len() - 1
     let held = platform.Held.new()
+    // Where a mistake in the code of `where` is noted. Open until the end, unlike the others.
+    let notes = platform.Held.new()
     let stages: Vec<Stage> = []
     let wirings: Vec<Wiring> = []
     let flow: Flow = .Continue
-    for i in 0..p.commands.len() {
+    let i: u64 = 0
+    while i <= last {
         let w = Wiring { fds: platform.inherited(), to_next: std.bytes.Bytes.new() }
         if i > 0 { w.fds[0] = PREVIOUS }
         if i < last { w.fds[1] = NEXT }
-        let stage = prepare(mut sh, p.commands[i], last > 0, mut w, mut held)
+        let ends = i + frontend.table_run(p.commands, i)
+        let stage = if ends > i { prepare_tables(mut sh, p.commands, i, ends, mut w, mut held) }
+            else { prepare(mut sh, p.commands[i], last > 0, mut w, mut held) }
+        i = std.num.max(ends, i + 1)
         if stage is .Interrupted {
             platform.Held.close(move held)
+            platform.Held.close(move notes)
             return interrupted(mut sh)
         }
         if stage is .Broken {
             platform.Held.close(move held)
+            platform.Held.close(move notes)
             return .Broken
         }
         if stage is .Done { flow: next, .. } { flow = next }
@@ -174,7 +253,7 @@ pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys
     }
 
     let job = platform.Job.new(sh.mode, sh.replace && last == 0)
-    let ends = start_all(mut job, mut stages, mut wirings, mut held)
+    let ends = start_all(mut sh, mut job, mut stages, mut wirings, mut held, mut notes)
     platform.Held.close(move held)
     job.foreground()
     let pids = job.pids()
@@ -188,7 +267,11 @@ pub fn run_pipeline(mut sh: Shell, p: frontend.Pipeline) -> Flow needs { std.sys
     }
     let b = Background { id: 0, text: sh.text(p.commands[0].at, p.end), group: job.group(), members }
     let ended = finish(mut sh, move job, move b)
-    if ended == .Continue { flow } else { ended }
+    let mistaken = notes.is_marked()
+    platform.Held.close(move notes)
+    if ended != .Continue { return ended }
+    if mistaken { sh.status = 2; return .Broken }
+    flow
 }
 
 /// Ends the script after Ctrl-C, which leaves the cursor after `^C`.
@@ -199,8 +282,8 @@ fn interrupted(mut sh: Shell) -> Flow needs { std.sys.Stdio } {
 }
 
 /// Connects and starts the programs. Returns how each command ended; none for running programs.
-fn start_all(mut job: platform.Job, mut stages: Vec<Stage>, mut wirings: Vec<Wiring>, mut held: platform.Held)
-    -> Vec<Option<platform.ExitStatus>> needs { platform.Unix, std.sys.Stdio } {
+fn start_all(mut sh: Shell, mut job: platform.Job, mut stages: Vec<Stage>, mut wirings: Vec<Wiring>, mut held: platform.Held,
+    mut notes: platform.Held) -> Vec<Option<platform.ExitStatus>> needs { std.sys.Fs, platform.Unix, std.sys.Stdio } {
     let last = stages.len() - 1
     let ends: Vec<Option<platform.ExitStatus>> = []
     let input: i32 = 0
@@ -210,13 +293,21 @@ fn start_all(mut job: platform.Job, mut stages: Vec<Stage>, mut wirings: Vec<Wir
         try {
             match std.mem.replace(mut stages[i], .Interrupted) {
                 .Program { program } => {
-                    if i < last {
-                        let (read, write) = held.pipe()?
-                        input = read
-                        for n in 0..platform.NAMED { if w.fds[n] == NEXT { w.fds[n] = write } }
-                    }
+                    if i < last { input = w.connect(mut held)? }
                     program.fds = held.own(w.fds)?
                     job.start(program)?
+                    ends.push(.None)
+                }
+                .Tables { steps, to } => {
+                    if i < last { input = w.connect(mut held)? }
+                    let note = notes.mark()?
+                    if job.copy_shell(held.own(w.fds)?)? {
+                        let used: Vec<i32> = []
+                        for s in steps { used.push(s.errors) }
+                        held.close_except(used)
+                        sh.become_copy(false)
+                        platform.leave(run_table_steps(mut sh, steps, to, note))
+                    }
                     ends.push(.None)
                 }
                 .Done { status, .. } => {

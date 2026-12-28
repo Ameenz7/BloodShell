@@ -1,0 +1,101 @@
+/// Tables: rows of values under named columns. Nothing here knows about terminals, files or
+/// programs, so that a table can be used wherever a value can.
+namespace data
+
+/// Every row has one value for each column. A column may hold values of different kinds.
+pub struct Table { pub columns: Vec<str>, pub rows: Vec<Vec<Value>> }
+
+pub fn Table.new(move columns: Vec<str>) -> Table { Table { columns, rows: [] } }
+
+/// The place of a column.
+pub fn Table.column(t: Table, name: str) -> Option<u64> {
+    for i in 0..t.columns.len() { if t.columns[i] == name { return .Some(i) } }
+    .None
+}
+
+/// Whether the columns are known. JSON's `[]` does not say what its objects would have had.
+pub fn Table.is_blank(t: Table) -> bool { t.columns.len() == 0 && t.rows.len() == 0 }
+
+pub fn joined(words: Vec<str>, between: str) -> str {
+    let out = ""
+    for i in 0..words.len() {
+        if i > 0 { out.push(between) }
+        out.push(words[i])
+    }
+    out
+}
+
+/// The place of a column that must exist.
+fn Table.need(t: Table, name: str) -> u64 fails { Problem } {
+    match t.column(name) {
+        .Some(i) => i,
+        .None => fail Problem { message: "there is no column `$name`; there are: ${joined(t.columns, ", ")}" },
+    }
+}
+
+/// Only these columns, in this order.
+pub fn Table.select(t: Table, names: Vec<str>) -> Table fails { Problem } {
+    let out = Table.new(names.clone())
+    if t.is_blank() { return out }
+    let from: Vec<u64> = []
+    for n in names { from.push(t.need(n)?) }
+    for row in t.rows {
+        let kept: Vec<Value> = []
+        for i in from { kept.push(row[i].clone()) }
+        out.rows.push(kept)
+    }
+    out
+}
+
+/// The first `count` rows.
+pub fn Table.first(mut t: Table, count: u64) { if t.rows.len() > count { t.rows.truncate(count) } }
+
+/// Sorts by a column whose values are all of one kind. Rows that are equal stay in order, and empty
+/// cells come last either way.
+pub fn Table.sort_by(mut t: Table, name: str, descending: bool) fails { Problem } {
+    if t.is_blank() { return }
+    let c = t.need(name)?
+    let first: Option<Value> = .None
+    for r in 0..t.rows.len() {
+        let v = t.rows[r][c]
+        if v is .Empty { continue }
+        if v is .List { .. } | .Json { .. } { fail Problem { message: "`$name` cannot be sorted: row ${r + 1} has ${v.kind()}" } }
+        match first {
+            .None => first = .Some(v.clone()),
+            .Some(f) => if f.kind() != v.kind() {
+                fail Problem { message: "`$name` cannot be sorted: it has ${f.kind()}, and in row ${r + 1} ${v.kind()}" }
+            },
+        }
+    }
+    t.rows.sort_by { a, b =>
+        if a[c] is .Empty || b[c] is .Empty { rank(a[c]).cmp(rank(b[c])) }
+        else if descending { compare(b[c], a[c]) }
+        else { compare(a[c], b[c]) }
+    }
+}
+
+fn rank(v: Value) -> u64 { if v is .Empty { 1 } else { 0 } }
+
+/// The order of two values of the same kind.
+fn compare(a: Value, b: Value) -> std.Ordering {
+    match (a, b) {
+        (.Number { value: x }, .Number { value: y }) => x.cmp(y),
+        (.Text { bytes: x }, .Text { bytes: y }) => x.view_of().cmp(y.view_of()),
+        (.Bool { value: x }, .Bool { value: y }) => (if x { 1u64 } else { 0u64 }).cmp(if y { 1u64 } else { 0u64 }),
+        _ => .Equal,
+    }
+}
+
+/// The values of a table with one column, one on each line, as programs expect them.
+pub fn Table.lines(t: Table) -> std.bytes.Bytes fails { Problem } {
+    let out = std.bytes.Bytes.new()
+    for r in 0..t.rows.len() {
+        let bytes = t.rows[r][0].to_bytes() ?? std.bytes.Bytes.new()
+        if std.bytes.find_byte(bytes.view_of(), 0, bytes.len(), '\n') < bytes.len() {
+            fail Problem { message: "`${t.columns[0]}` has a line break in row ${r + 1}, so it cannot be passed on as lines; use `to json`" }
+        }
+        out.push_bytes(bytes.view_of())
+        out.push_byte('\n')
+    }
+    out
+}
