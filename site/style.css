@@ -1,0 +1,83 @@
+:root {
+  color-scheme: dark;
+  --back: #17181a;
+  --panel: #1f2023;
+  --text: #dcdad8;
+  --quiet: #a09e9d;
+  --blood: #a52000;
+  --fresh: #e8502e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 1.5rem 1.25rem 4rem;
+  background: var(--back);
+  color: var(--text);
+  font: 1.05rem/1.65 system-ui, sans-serif;
+}
+nav { display: flex; gap: 1.5rem; margin-bottom: 3rem; }
+nav a { text-decoration: none; }
+nav a[aria-current] { color: var(--text); border-bottom: 2px solid var(--blood); }
+a { color: var(--quiet); }
+a:hover, a:focus-visible { color: var(--text); }
+h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 .5rem; }
+h2 { font-size: 1.25rem; margin: 2.75rem 0 .5rem; }
+p { margin: .5rem 0 1rem; }
+.quiet { color: var(--quiet); }
+code, pre { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: .92em; }
+:not(pre) > code { background: var(--panel); padding: .1em .35em; border-radius: 3px; }
+pre {
+  margin: 1rem 0;
+  position: relative;
+  padding: .9rem 3rem .9rem 1.1rem;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  background: var(--panel);
+  border-left: 3px solid var(--blood);
+  line-height: 1.5;
+}
+pre button {
+  position: absolute;
+  top: .55rem;
+  right: .5rem;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--quiet);
+  cursor: pointer;
+}
+pre button:hover, pre button:focus-visible { background: #2c2d31; color: var(--text); }
+pre button.done { color: var(--fresh); }
+/* What is typed stands out from what the shell answers. */
+pre { color: var(--quiet); }
+pre b { color: var(--text); font-weight: 600; }
+.logo {
+  margin: 0 0 2rem;
+  padding: 0;
+  white-space: pre;
+  overflow: hidden;
+  border: 0;
+  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: clamp(.7rem, 3.2vw, 1.05rem);
+  line-height: 1.2;
+  /* Fresh at the top, dried where it has dripped. */
+  background: linear-gradient(#e11e14, #a52000 50%, #731200);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+/* The colours of the prompt. */
+.c { color: #8fbf6b; }
+.k { color: #d08fc4; }
+.v { color: #6fb7c4; }
+.o { color: #fff; }
+.ghost { color: #77757a; }
+.ghost::before { content: ""; border-left: 2px solid var(--text); margin-right: 1px; }
+.facts { display: flex; flex-wrap: wrap; gap: 1rem 3rem; margin: 3rem 0 2rem; padding: 0; list-style: none; color: var(--quiet); }
+.facts strong { display: block; font-size: 1.6rem; line-height: 1.2; color: var(--text); }

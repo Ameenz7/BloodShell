@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodShell</title>
+<meta name="description" content="A new shell for Linux. It runs your programs like any other, and works with files, processes, JSON and CSV as tables.">
+<link rel="stylesheet" href="style.css">
+<script src="copy.js" defer></script>
+</head>
+<body>
+<nav>
+  <a href="index.html" aria-current="page">BloodShell</a>
+  <a href="https://github.com/Ameenz7/BloodShell/tree/main/docs">Docs</a>
+  <a href="https://github.com/Ameenz7/BloodShell">Source</a>
+</nav>
+<main>
+<pre class="logo" role="img" aria-label="BSH">
+ ▄▄▄▄       ██████    ██░ ██
+▓█████▄   ▒██    ▒   ▓██░ ██▒
+▒██▒ ▄██  ░ ▓██▄     ▒██▀▀██░
+▒██░█▀      ▒   ██▒  ░▓█ ░██
+░▓█  ▀█▓  ▒██████▒▒  ░▓█▒░██▓
+░▒▓███▀▒  ▒ ▒▓▒ ▒ ░   ▒ ░░▒░▒
+▒░▒   ░   ░ ░▒  ░ ░   ▒ ░▒░ ░
+ ░    ░   ░  ░  ░     ░  ░░ ░
+ ░              ░     ░  ░  ░
+      ░</pre>
+
+<h1>Ask your system. Get an answer.</h1>
+<p class="quiet">BloodShell is a new shell for Linux. It runs your programs like any other, and works with files, processes, JSON and CSV as tables.</p>
+
+<pre><b>git clone https://github.com/Ameenz7/BloodShell
+cd BloodShell &amp;&amp; ./install.sh</b></pre>
+<p class="quiet">Needs Blood 0.0.25 and Clang 16 or newer.</p>
+
+<h2>What is using my memory?</h2>
+<pre>~ $ <b><span class="c">ps</span> <span class="o">|</span> <span class="k">sort-by</span> memory desc <span class="o">|</span> <span class="k">first</span> 3 <span class="o">|</span> <span class="k">select</span> name memory</b>
+name      memory
+brave  618631168
+brave  540266496
+brave  457699328</pre>
+
+<h2>Which files are big? Compress them.</h2>
+<pre>~ $ <b><span class="k">for</span> <span class="v">file</span> <span class="k">in</span> $(<span class="c">ls</span> <span class="o">|</span> <span class="k">where</span> <span class="v">size</span> &gt; 1mb) {</b>
+&gt; <b>    <span class="k">let</span> <span class="v">name</span> = <span class="v">file</span>.<span class="v">name</span></b>
+&gt; <b>    <span class="c">gzip</span> <span class="v">$name</span></b>
+&gt; <b>}</b></pre>
+
+<h2>Who in this JSON is an adult?</h2>
+<pre>~ $ <b><span class="k">from</span> json &lt; people.json <span class="o">|</span> <span class="k">where</span> <span class="v">age</span> &gt;= 18 <span class="o">|</span> <span class="k">select</span> name city</b>
+name  city
+Ana   Rabat
+Bo    Lima</pre>
+
+<h2>And it finishes your sentences</h2>
+<pre class="plain">~ $ <b><span class="c">docker</span> com</b><span class="ghost">pose up --build</span></pre>
+<p>Suggestions from your history and colours that show a mistake before you press Enter. Nothing to set up.</p>
+
+<ul class="facts">
+<li><strong>1 ms</strong> to start</li>
+<li><strong>1 MB</strong> in one file</li>
+<li><strong>0</strong> plugins needed</li>
+</ul>
+
+<p class="quiet">Version 0.0.1, written from scratch in <a href="https://blood-lang.org/">Blood</a>. Tested on Debian 13, 64-bit Intel and AMD. It has its own
+language, so Bash scripts still run with <code>bash</code>.</p>
+</main>
+</body>
+</html>
