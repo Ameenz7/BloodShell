@@ -6,6 +6,8 @@ const O_CREAT: i32 = 64
 const O_TRUNC: i32 = 512
 const O_APPEND: i32 = 1024
 const F_DUPFD_CLOEXEC: i32 = 1030
+/// Names a file without opening it.
+const O_PATH: i32 = 2097152
 const F_GETFD: i32 = 1
 const ENXIO: i32 = 6
 const SEEK_SET: i32 = 0
@@ -210,6 +212,55 @@ pub fn read_line(watch: bool) -> Option<std.bytes.Bytes> needs { Unix } fails { 
         if out.len() > 0 && out.byte(out.len() - 1) == '\r' { out.truncate(out.len() - 1) }
         .Some(out)
     } catch { std.os.Errno { code } => fail std.sys.io_of(code, "input") }
+}
+
+/// Another path to the same file, for calls that take only text. It lasts until `h` is closed.
+fn Held.alias(mut h: Held, path: [u8]) -> str needs { Unix } fails { std.sys.IoError } {
+    let shown = std.text.from_utf8_lossy(path)
+    provide { std.mem.Arena } {
+        try {
+            let name = std.ffi.CStr.from_bytes(path)?
+            let fd = h.keep(Unix.open(name, O_PATH | std.os.O_CLOEXEC, 0)?)?
+            "/proc/self/fd/$fd"
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, shown),
+            // A NUL byte, which no name has.
+            std.Malformed { .. } => fail std.sys.io_of(std.os.ENOENT, shown)
+        }
+    }
+}
+
+pub struct Entry { pub name: std.bytes.Bytes, pub kind: std.sys.FileKind }
+
+/// What `dir` holds, sorted by name, also names that are not UTF-8.
+pub fn list_entries(dir: [u8]) -> Vec<Entry> needs { std.sys.Fs, Unix } fails { std.sys.IoError } {
+    let found = match try std.bytes.to_str(dir) {
+        .Ok(path) => std.sys.Fs.list_lossless(path)?,
+        .Err(_) => {
+            let h = Held.new()
+            let got: Result<std.os.DirListing, std.sys.IoError> = try { std.sys.Fs.list_lossless(h.alias(dir)?)? }
+            h.close()
+            got?
+        }
+    }
+    let out: Vec<Entry> = []
+    for e in found.entries { out.push(Entry { name: std.bytes.Bytes.from_vec(std.bytes.of_str(e.name)), kind: e.kind }) }
+    for name in found.invalid {
+        let path = std.bytes.Bytes.new()
+        path.push_bytes(dir)
+        path.push_byte('/')
+        path.push_bytes(name)
+        // It may be gone already.
+        let .Ok(info) = try look_at(path.view_of()) else { continue }
+        out.push(Entry { name: std.bytes.Bytes.from_vec(name.clone()), kind: info.kind })
+    }
+    out.sort_by { a, b => a.name.view_of().cmp(b.name.view_of()) }
+    out
+}
+
+/// What stands at `path`: a link itself, not what it points to.
+pub fn look_at(path: [u8]) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path))?
 }
 
 /// Everything from here to the end of `fd`.

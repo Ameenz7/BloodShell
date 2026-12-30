@@ -1011,3 +1011,25 @@ test "asking for a line" {
         }
     }
 }
+
+@tag("integration")
+test "file names that are not UTF-8" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        // `\351` is an `é` as old systems wrote it.
+        let setup = "d=$$(mktemp -d) && cd \"$$d\" && printf 12345 > \"$$(printf 'caf\\351.txt')\" && echo > a.txt && mkdir \"$$(printf 'd\\351')\" && echo in > \"$$(printf 'd\\351/in.txt')\" && ln -s a.txt link && ln -s \"$$(printf 'd\\351')\" \"$$(printf 'l\\351')\" && \"$$1\" -c \"$$2\" 2>&1 | od -An -c | tr -d ' \\n' | sed 's/351/!/g'; rm -r \"$$d\""
+        let cases = [
+            ("echo *.txt", "a.txtcaf!.txt\\n"),
+            ("echo c*f?.txt", "caf!.txt\\n"),
+            ("cat */in.txt", "in\\nin\\n"),
+            ("echo */", "d!/l!/\\n"),
+            ("ls | where size == 5 and kind == 'file' | select name | to text", "caf!.txt\\n"),
+            ("for d in files('d*') { ls $$d | where true | select name | to text }", "in.txt\\n"),
+            ("for f in $$(ls | where kind == 'dir') { let n = f.name; ls $$n }", "in.txt\\n"),
+        ]
+        for c in cases {
+            let cmd = std.sys.command("sh")
+            for a in ["-c", setup.clone(), "sh", bin(), c.0.clone()] { std.sys.arg(mut cmd, a) }
+            std.test.assert_eq(c.0, std.sys.Process.run_status(cmd)?.stdout, c.1)
+        }
+    }
+}

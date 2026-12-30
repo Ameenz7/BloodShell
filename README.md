@@ -90,7 +90,7 @@ bsh --parse SOURCE  show how SOURCE is parsed, without running it
 - `cd`, `exit`, `unset` and `export NAME=...` are refused inside a pipeline, where Bash ignores their effect.
 - In a script, `kill %1` reaches a single program, but not the parts of a pipeline or chain.
 - A pipeline that opens both ends of one FIFO, such as `echo x > p | cat p`, waits forever. Ctrl-C ends it.
-- Wildcards skip file names that are not UTF-8.
+- Tab completion leaves out file names that are not UTF-8, and `to json` refuses them.
 - The history file is never shortened; the newest 10,000 entries are loaded.
 - After the window is resized, a terminal that does not rewrap its text can show part of the line twice. Ctrl-L cleans up.
 

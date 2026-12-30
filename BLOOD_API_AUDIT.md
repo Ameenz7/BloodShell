@@ -37,7 +37,8 @@ Behaviour that would have caused bugs:
 - `std.sys.which` skips relative `PATH` entries.
 - `Stream.File` can truncate the file even if the program then fails to start, and its path is
   relative to the shell's directory, not the command's `cwd`.
-- `std.sys.Fs.list` leaves out names that are not UTF-8, and only the real file system sorts them.
+- `std.sys.Fs.list` leaves out names that are not UTF-8, and only the real file system sorts them. `Fs.list_lossless` gives those
+  too, but its directory must be UTF-8; `platform.list_entries` reaches any other through `/proc/self/fd`. `Fs.stat_os` takes raw names. *test*
 - Children inherit the signals blocked by `std.sys.Signals`; ours are started with none blocked.
 - In Blood strings `$name` interpolates. A literal `$` is `$$`.
 

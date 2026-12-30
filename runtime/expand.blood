@@ -127,31 +127,28 @@ pub fn expand(mut sh: Shell, w: frontend.Word, assigning: bool, mut out: Vec<std
 }
 
 /// Adds the files matching `p` from byte `from` on, below `base`.
-fn find_files(p: Pattern, from: u64, move base: std.bytes.Bytes, mut out: Vec<std.bytes.Bytes>) needs { std.sys.Fs } {
+fn find_files(p: Pattern, from: u64, move base: std.bytes.Bytes, mut out: Vec<std.bytes.Bytes>) needs { std.sys.Fs, platform.Unix } {
     let text = p.text.view_of()
     let start = from
     while start < text.len() && text[start] == '/' { base.push_byte('/'); start += 1 }
     let end = std.bytes.find_byte(text, start, text.len(), '/')
-    // `Fs.list` takes only a directory whose name is UTF-8.
-    let .Ok(dir) = try std.bytes.to_str(base.view_of()) else { return }
     let live = false
     for i in start..end { if p.wild[i] { live = true } }
     if !live {
         base.push_bytes(text[start..end])
         if end < text.len() { find_files(p, end, move base, mut out); return }
-        let .Ok(path) = try std.bytes.to_str(base.view_of()) else { return }
-        if start == end || (std.sys.Fs.exists(path) ?? false) { out.push(move base) }
+        if start == end || (try platform.look_at(base.view_of())) is .Ok(_) { out.push(move base) }
         return
     }
-    let .Ok(entries) = try std.sys.Fs.list(if dir.is_empty() { "." } else { dir }) else { return }
-    entries.sort_by { a, b => a.name.cmp(b.name) }
+    let dir = if base.is_empty() { data.to_text(".") } else { base.clone() }
+    let .Ok(entries) = try platform.list_entries(dir.view_of()) else { return }
     for e in entries {
-        let name = std.bytes.of_str(e.name)
+        let name = e.name.view_of()
         if name[0] == '.' && text[start] != '.' { continue }
         if !matches(text[start..end], p.wild.view_of()[start..end], name) { continue }
-        if end < text.len() && !(e.kind is .Dir | .Symlink) { continue }
         let next = base.clone()
         next.push_bytes(name)
+        if end < text.len() && !(e.kind is .Dir) && !(e.kind is .Symlink && platform.is_directory(next.view_of())) { continue }
         if end < text.len() { find_files(p, end, move next, mut out) } else { out.push(move next) }
     }
 }

@@ -1,6 +1,6 @@
 Package {
     name: "editor"
-    version: "0.0.2"
+    version: "0.0.3"
     caps: [.Env]
     deps: [
         Dep { name: "frontend", caps: [] }

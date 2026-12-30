@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.3
 
+- Wildcards and `ls` as a table find files whose names are not UTF-8. They were left out without a word.
+- `*/` no longer matches links to files.
 - Built with Blood 0.0.28.
 
 ## 0.0.2
