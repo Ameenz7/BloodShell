@@ -127,3 +127,12 @@ test "keys that arrive in pieces" {
     assert k.next(false) is .None
     assert !k.waiting()
 }
+
+test "enter as a line feed or a carriage return" {
+    for (bytes, mods) in [("\r", 0u8), ("\n", 0u8), ("\x1b\r", terminal.MOD_ALT), ("\x1b\n", terminal.MOD_ALT)] {
+        let keys = Keys.new()
+        for b in std.bytes.of_str(bytes) { keys.push(b) }
+        let got = match keys.next(true) { .Some(.Key { code, mods: m }) => code == terminal.KEY_ENTER && m == mods, _ => false }
+        std.test.assert_eq(bytes.replace("\x1b", "Esc ").replace("\r", "CR").replace("\n", "LF"), got, true)
+    }
+}

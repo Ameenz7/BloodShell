@@ -25,7 +25,12 @@ pub fn Keys.next(mut k: Keys, paused: bool) -> Option<Input> {
         let ev = terminal.next_event(k.bytes.view_of(), mut k.decoder, paused)
         let got: Option<Input> = match ev {
             .None => { return .None }
-            .Key { code, mods, kind, .. } => if kind == terminal.KEY_RELEASE { .None } else { .Some(.Key { code, mods }) },
+            .Key { kind, .. } if kind == terminal.KEY_RELEASE => .None,
+            // Enter comes as a line feed, which is what Ctrl-J sends too: the terminal is not told to keep them apart, and what is
+            // typed while a program runs has been changed before the shell reads it.
+            .Key { code: 'j', mods, .. } if mods & terminal.MOD_CTRL != 0 =>
+                .Some(.Key { code: terminal.KEY_ENTER, mods: mods & ~terminal.MOD_CTRL }),
+            .Key { code, mods, .. } => .Some(.Key { code, mods }),
             .Paste { span } => {
                 let from = span.off.to_u64()
                 k.pasted.push_bytes(k.bytes.view_of()[from..from + span.len.to_u64()])

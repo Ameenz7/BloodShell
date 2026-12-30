@@ -96,7 +96,7 @@ bsh --parse SOURCE  show how SOURCE is parsed, without running it
 
 ## Build it yourself
 
-You need Blood 0.0.26 and Clang 16 or newer.
+You need Blood 0.0.28 and Clang 16 or newer.
 
 ```sh
 git clone https://github.com/Ameenz7/BloodShell
