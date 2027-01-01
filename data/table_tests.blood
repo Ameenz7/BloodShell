@@ -107,3 +107,28 @@ test "no line is wider than its room" (seed: u64) {
         }
     }
 }
+
+/// The values of `id` after sorting.
+priv fn order(move t: Table, by: str, descending: bool) -> str fails { Problem } {
+    t.sort_by(by, descending)?
+    names(t.select(["id"])?).replace(" ", "")
+}
+
+test "sorting keeps equal rows in order, and looks past the first 8 bytes" {
+    let t = from_csv(b"id,n,long,f\na,-5,same-start-2,1.5\nb,,same-start-1,2\nc,9223372036854775807,same-star,-0.5\nd,-5,same-start-2,\ne,0,,1.50\n")?
+    std.test.assert_eq("whole", order(t.clone(), "n", false)?, "adecb")
+    std.test.assert_eq("whole, down", order(t.clone(), "n", true)?, "ceadb")
+    std.test.assert_eq("text", order(t.clone(), "long", false)?, "cbade")
+    std.test.assert_eq("text, down", order(t.clone(), "long", true)?, "adbce")
+    std.test.assert_eq("fractions", order(t.clone(), "f", false)?, "caebd")
+    std.test.assert_eq("fractions, down", order(t, "f", true)?, "baecd")
+}
+
+test "a column of numbers and text keeps its text" {
+    let src = b"a,b,c\n1,12,-3\n-20,007,4.50\n0,-0,\n123456789012345678,x,true\n"
+    let t = from_csv(src)?
+    assert t.rows[0].cells[0] is .Number { .. }
+    for r in t.rows { assert r.cells[1] is .Text { .. } }
+    assert t.rows[0].cells[2] is .Text { .. }
+    std.test.assert_eq("same again", std.text.from_utf8_lossy(t.to_csv().view_of()), std.text.from_utf8_lossy(src))
+}

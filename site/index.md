@@ -103,14 +103,14 @@ Suggestions from your history and colours that show a mistake before you press E
 The same jobs in BloodShell and Bash. Shorter is faster, and each job has its own scale.
 
 <div class="speed">
-<section><div><strong>100,000 function calls</strong></div><div><div class="bsh"><span>BSH</span><i style="width:9.2%"></i><em>44 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>336 ms</em></div></div><b>7.6× faster</b></section>
-<section><div><strong>Loop, 1 million rounds</strong></div><div><div class="bsh"><span>BSH</span><i style="width:15.9%"></i><em>314 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>1,381 ms</em></div></div><b>4.4× faster</b></section>
-<section><div><strong>Filter JSON, 100,000 rows</strong><small>Bash with <code>jq</code></small></div><div><div class="bsh"><span>BSH</span><i style="width:46.1%"></i><em>114 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>173 ms</em></div></div><b>1.5× faster</b></section>
-<section><div><strong>Start 1,000 programs</strong></div><div><div class="bsh"><span>BSH</span><i style="width:62.9%"></i><em>564 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>628 ms</em></div></div><b>1.1× faster</b></section>
-<section><div><strong>Filter and sort CSV, 100,000 rows</strong><small>Bash with <code>awk</code> and <code>sort</code></small></div><div><div class="bsh"><span>BSH</span><i style="width:70.0%"></i><em>142 ms</em></div><div class="bash"><span>Bash</span><i style="width:20.2%"></i><em>41 ms</em></div></div><b>Bash 3.5× faster</b></section>
+<section><div><strong>100,000 function calls</strong></div><div><div class="bsh"><span>BSH</span><i style="width:9.8%"></i><em>47 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>335 ms</em></div></div><b>7.1× faster</b></section>
+<section><div><strong>Loop, 1 million rounds</strong></div><div><div class="bsh"><span>BSH</span><i style="width:16.2%"></i><em>322 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>1,393 ms</em></div></div><b>4.3× faster</b></section>
+<section><div><strong>Filter JSON, 100,000 rows</strong><small>Bash with <code>jq</code></small></div><div><div class="bsh"><span>BSH</span><i style="width:46.5%"></i><em>117 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>176 ms</em></div></div><b>1.5× faster</b></section>
+<section><div><strong>Start 1,000 programs</strong></div><div><div class="bsh"><span>BSH</span><i style="width:63.3%"></i><em>542 ms</em></div><div class="bash"><span>Bash</span><i style="width:70.0%"></i><em>599 ms</em></div></div><b>1.1× faster</b></section>
+<section><div><strong>Filter and sort CSV, 100,000 rows</strong><small>Bash with <code>awk</code> and <code>sort</code></small></div><div><div class="bsh"><span>BSH</span><i style="width:70.0%"></i><em>67 ms</em></div><div class="bash"><span>Bash</span><i style="width:41.8%"></i><em>40 ms</em></div></div><b>Bash 1.7× faster</b></section>
 </div>
 
-bsh 0.0.3 and Bash 5.2.37 on a Ryzen 5 5600H with Debian 13. [Measure it yourself](https://github.com/Ameenz7/BloodShell/blob/main/bench/bash.py).
+bsh 0.0.4 and Bash 5.2.37 on a Ryzen 5 5600H with Debian 13. [Measure it yourself](https://github.com/Ameenz7/BloodShell/blob/main/bench/bash.py).
 { .quiet }
 
 <ul class="facts">
@@ -119,5 +119,5 @@ bsh 0.0.3 and Bash 5.2.37 on a Ryzen 5 5600H with Debian 13. [Measure it yoursel
 <li><strong>0</strong> plugins needed</li>
 </ul>
 
-Version 0.0.3. It has its own language, so Bash scripts still run with `bash`.
+Version 0.0.4. It has its own language, so Bash scripts still run with `bash`.
 { .quiet }

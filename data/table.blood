@@ -71,14 +71,56 @@ pub fn Table.sort_by(mut t: Table, name: str, descending: bool) fails { Problem 
             },
         }
     }
-    t.rows.sort_by { a, b =>
-        if a.cells[c] is .Empty || b.cells[c] is .Empty { rank(a.cells[c]).cmp(rank(b.cells[c])) }
-        else if descending { compare(b.cells[c], a.cells[c]) }
-        else { compare(a.cells[c], b.cells[c]) }
+    let rows = std.mem.replace(mut t.rows, [])
+    // Sorting small keys is several times faster than looking into two rows for each comparison.
+    let exact = for row in rows { if row.cells[c] is .Text { .. } | .Fraction { .. } { break false } } else { true }
+    let keys: Vec<SortKey> = []
+    let last: Vec<u64> = []
+    for r in 0..rows.len() {
+        if rows[r].cells[c] is .Empty { last.push(r) } else { keys.push(SortKey { key: if exact { sort_key(rows[r].cells[c]) } else { text_key(rows[r].cells[c]) }, row: r }) }
+    }
+    if descending { for i in 0..keys.len() { keys[i].key = ~keys[i].key } }
+    keys.sort_unstable()
+    if !exact {
+        // Those with the same key are next to each other now.
+        let from = 0u64
+        while from < keys.len() {
+            let to = from + 1
+            while to < keys.len() && keys[to].key == keys[from].key { to += 1 }
+            if to - from > 1 {
+                let group: Vec<SortKey> = []
+                for i in from..to { group.push(keys[i]) }
+                group.sort_by { a, b => if descending { compare(rows[b.row].cells[c], rows[a.row].cells[c]) } else { compare(rows[a.row].cells[c], rows[b.row].cells[c]) } }
+                for i in from..to { keys[i] = group[i - from] }
+            }
+            from = to
+        }
+    }
+    for k in keys { t.rows.push(std.mem.replace(mut rows[k.row], Row { cells: [] })) }
+    for r in last { t.rows.push(std.mem.replace(mut rows[r], Row { cells: [] })) }
+}
+
+/// `key` has the order of the values, but different values may share one unless all are whole numbers or truth values.
+/// In order of the rows if the keys are equal.
+@derive(Copy, Eq, Ord)
+struct SortKey { key: u64, row: u64 }
+
+fn sort_key(v: Value) -> u64 {
+    match v {
+        // Negative numbers come before the others.
+        .Number { value } => value.cast_unsigned() ^ (1u64 << 63),
+        .Bool { value } => if value { 1 } else { 0 },
+        _ => 0,
     }
 }
 
-fn rank(v: Value) -> u64 { if v is .Empty { 1 } else { 0 } }
+/// The first 8 bytes of a text. Numbers all get the same, as fractions have no such key.
+fn text_key(v: Value) -> u64 {
+    let .Text { bytes } = v else { return 0 }
+    let key = 0u64
+    for i in 0..8 { key = key << 8 | (if i < bytes.len() { bytes.byte(i).to_u64() } else { 0 }) }
+    key
+}
 
 /// The order of two values of the same kind.
 fn compare(a: Value, b: Value) -> std.Ordering {

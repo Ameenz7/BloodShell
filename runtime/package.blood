@@ -1,6 +1,6 @@
 Package {
     name: "runtime"
-    version: "0.0.3"
+    version: "0.0.4"
     caps: [.Fs, .Process, .Stdio]
     deps: [
         Dep { name: "data", caps: [] }

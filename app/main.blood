@@ -1,7 +1,7 @@
 /// The `bsh` program.
 namespace bsh
 
-const VERSION: str = "0.0.3"
+const VERSION: str = "0.0.4"
 
 const USAGE: str = "usage: bsh                 start a shell, or run the script on standard input
        bsh FILE [ARG...]   run a script; it finds the ARGs in `args`

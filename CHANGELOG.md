@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- CSV is read about twice as fast, and large tables are sorted about three times as fast.
+
 ## 0.0.3
 
 - Wildcards and `ls` as a table find files whose names are not UTF-8. They were left out without a word.
