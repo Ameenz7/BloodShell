@@ -1,7 +1,7 @@
 # Blood API audit
 
-Compiler: **blood 0.0.28**, pinned in `workspace.blood`. The audit was made with 0.0.25; for 0.0.26
-the signatures used here were compared, with no difference. 0.0.28 passes `./check.sh`; its terminal decoder reports a line feed as
+Compiler: **blood 0.0.30**, pinned in `workspace.blood`. The audit was made with 0.0.25; for 0.0.26
+the signatures used here were compared, with no difference. 0.0.30 passes `./check.sh` without a change. Since 0.0.28 the terminal decoder reports a line feed as
 Ctrl-J and no longer as Enter, which `editor/keys.blood` turns back.
 Host: Debian 13 (trixie), x86-64, clang 19.1.7. Blood is pre-alpha and promises no backward
 compatibility before 1.0, so redo this audit before changing the pin.
